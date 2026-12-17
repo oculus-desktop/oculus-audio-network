@@ -30,6 +30,7 @@ public class AudioNetwork.Enhance : Object {
     public string output_rules { owned get { return settings.get_string ("output-rules"); } }
 
     private DBusConnection bus;
+    private DBusConnection? system = null;
     private Settings settings;
     private Link? link;
     private HashTable<string, Chain> chains = new HashTable<string, Chain> (str_hash, str_equal);
@@ -433,7 +434,13 @@ public class AudioNetwork.Enhance : Object {
 
     /* Follows the network in use, for rules about where the computer is */
     private void watch_network () {
-        bus.signal_subscribe ("org.freedesktop.NetworkManager", "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        try {
+            system = Bus.get_sync (BusType.SYSTEM);
+        } catch (Error e) {
+            debug ("No system bus: %s", e.message);
+            return;
+        }
+        system.signal_subscribe ("org.freedesktop.NetworkManager", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                               "/org/freedesktop/NetworkManager", null, DBusSignalFlags.NONE, () => {
             read_network.begin ();
         });
@@ -443,13 +450,13 @@ public class AudioNetwork.Enhance : Object {
     private async void read_network () {
         string fresh = "";
         try {
-            var reply = yield bus.call ("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+            var reply = yield system.call ("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
                                         "org.freedesktop.DBus.Properties", "Get",
                                         new Variant ("(ss)", "org.freedesktop.NetworkManager", "PrimaryConnection"),
                                         new VariantType ("(v)"), DBusCallFlags.NO_AUTO_START, -1);
             var path = reply.get_child_value (0).get_variant ().get_string ();
             if (path != "/") {
-                var id = yield bus.call ("org.freedesktop.NetworkManager", path, "org.freedesktop.DBus.Properties", "Get",
+                var id = yield system.call ("org.freedesktop.NetworkManager", path, "org.freedesktop.DBus.Properties", "Get",
                                          new Variant ("(ss)", "org.freedesktop.NetworkManager.Connection.Active", "Id"),
                                          new VariantType ("(v)"), DBusCallFlags.NO_AUTO_START, -1);
                 fresh = id.get_child_value (0).get_variant ().get_string ();

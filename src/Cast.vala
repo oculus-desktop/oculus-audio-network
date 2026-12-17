@@ -151,6 +151,8 @@ public class AudioNetwork.Cast : Object {
 
     private HashTable<string, Device> devices = new HashTable<string, Device> (str_hash, str_equal);
     private DBusConnection bus;
+    /* Avahi lives on the system bus; the portal and our own service on the session bus */
+    private DBusConnection? system = null;
     private Settings settings;
     private Link? link;
 
@@ -227,12 +229,13 @@ public class AudioNetwork.Cast : Object {
 
         // Devices found on the network by Avahi
         try {
-            var reply = bus.call_sync ("org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", "ServiceBrowserNew",
+            system = Bus.get_sync (BusType.SYSTEM);
+            var reply = system.call_sync ("org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", "ServiceBrowserNew",
                                        new Variant ("(iissu)", -1, -1, "_googlecast._tcp", "local", 0),
                                        new VariantType ("(o)"), DBusCallFlags.NO_AUTO_START, 3000);
             string path;
             reply.get ("(o)", out path);
-            bus.signal_subscribe ("org.freedesktop.Avahi", "org.freedesktop.Avahi.ServiceBrowser", "ItemNew", path, null,
+            system.signal_subscribe ("org.freedesktop.Avahi", "org.freedesktop.Avahi.ServiceBrowser", "ItemNew", path, null,
                                   DBusSignalFlags.NONE, (c, sender, p, i, s, parameters) => {
                 int interface_index, protocol;
                 string name, type, domain;
@@ -240,7 +243,7 @@ public class AudioNetwork.Cast : Object {
                 parameters.get ("(iisssu)", out interface_index, out protocol, out name, out type, out domain, out flags);
                 resolve.begin (interface_index, protocol, name, type, domain);
             });
-            bus.signal_subscribe ("org.freedesktop.Avahi", "org.freedesktop.Avahi.ServiceBrowser", "ItemRemove", path, null,
+            system.signal_subscribe ("org.freedesktop.Avahi", "org.freedesktop.Avahi.ServiceBrowser", "ItemRemove", path, null,
                                   DBusSignalFlags.NONE, (c, sender, p, i, s, parameters) => {
                 int interface_index, protocol;
                 string name, type, domain;
@@ -255,7 +258,7 @@ public class AudioNetwork.Cast : Object {
 
     private async void resolve (int interface_index, int protocol, string name, string type, string domain) {
         try {
-            var reply = yield bus.call ("org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", "ResolveService",
+            var reply = yield system.call ("org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", "ResolveService",
                                         new Variant ("(iisssiu)", interface_index, protocol, name, type, domain, 0, 0),
                                         new VariantType ("(iissssisqaayu)"), DBusCallFlags.NO_AUTO_START, 5000);
             int i1, i2, aprotocol;
