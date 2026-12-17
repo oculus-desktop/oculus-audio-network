@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema path="/com/oculusdesktop/audioenhance/" id="com.oculusdesktop.audioenhance">
+    <key type="s" name="output-effects">
+      <default>'{}'</default>
+      <summary>Equalizer and night mode for each output</summary>
+      <description>A JSON object: an output's name to {"preset", "gains", "night", "strength"}.</description>
+    </key>
+    <key type="s" name="mic-cleanup">
+      <default>''</default>
+      <summary>The microphone to remove noise and echo from</summary>
+      <description>The name of the input; empty for none.</description>
+    </key>
+    <key type="as" name="combined-outputs">
+      <default>[]</default>
+      <summary>Outputs that play together as one</summary>
+      <description>Names of two or more outputs; empty for none.</description>
+    </key>
+    <key type="s" name="output-rules">
+      <default>'[]'</default>
+      <summary>When to switch the output automatically</summary>
+      <description>A JSON list of {"when": "device"|"port"|"network", "text", "sink"}.</description>
+    </key>
+  </schema>
+</schemalist>

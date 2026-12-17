@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.oculusdesktop.AudioNetwork1
+Exec=@bindir@/com.oculusdesktop.audionetwork
+SystemdService=com.oculusdesktop.audionetwork.service

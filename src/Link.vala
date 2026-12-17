@@ -1,0 +1,270 @@
+/*
+ * Copyright 2026 Oculus Desktop Project
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+/* A connection to a PulseAudio-protocol server: this computer's own (PipeWire), or another computer's over the tailnet */
+public class AudioNetwork.Link : Object {
+    public class Device : Object {
+        public string name;
+        public string description;
+        /* "sink": an output to play to. "source": something to listen to (an input, or what an output plays). */
+        public string kind;
+        public bool monitor;
+    }
+
+    public class App : Object {
+        public uint32 index;
+        public string name;
+    }
+
+    public class Sink : Object {
+        public string name;
+        public string description;
+        /* The name of the port that is in use, such as "analog-output-headphones"; "" if it has none */
+        public string port = "";
+    }
+
+    /* Outputs came, went or changed (or the default did) */
+    public signal void sinks_changed ();
+
+    private PulseAudio.GLibMainLoop loop = new PulseAudio.GLibMainLoop ();
+    private PulseAudio.Context? context;
+    private SourceFunc? waiting;
+    private bool failed = false;
+    /* Connected and not closed */
+    public bool ready { get { return context != null && !failed && context.get_state () == PulseAudio.Context.State.READY; } }
+
+    /* @server: null for this computer's own, or "tcp:100.64.0.2:4713" */
+    public async bool open (string? server) {
+        var props = new PulseAudio.Proplist ();
+        props.sets (PulseAudio.Proplist.PROP_APPLICATION_ID, "com.oculusdesktop.audionetwork");
+        context = new PulseAudio.Context (loop.get_api (), null, props);
+        context.set_state_callback ((c) => {
+            var state = c.get_state ();
+            if (state == PulseAudio.Context.State.READY || state == PulseAudio.Context.State.FAILED
+                || state == PulseAudio.Context.State.TERMINATED) {
+                failed = state != PulseAudio.Context.State.READY;
+                if (waiting != null) {
+                    var resume = (owned) waiting;
+                    waiting = null;
+                    Idle.add ((owned) resume);
+                }
+            }
+        });
+
+        if (context.connect (server, PulseAudio.Context.Flags.NOFAIL, null) < 0) {
+            return false;
+        }
+
+        waiting = open.callback;
+        // A computer that is off or unreachable would otherwise keep us waiting for a long time
+        var timeout = Timeout.add_seconds (6, () => {
+            failed = true;
+            if (waiting != null) {
+                var resume = (owned) waiting;
+                waiting = null;
+                resume ();
+            }
+
+            return Source.REMOVE;
+        });
+        yield;
+        Source.remove (timeout);
+        return !failed;
+    }
+
+    public void close () {
+        if (context != null) {
+            context.set_state_callback (null);
+            context.disconnect ();
+            context = null;
+        }
+    }
+
+    public async GenericArray<Device> list_devices () {
+        var found = new GenericArray<Device> ();
+        if (context == null) {
+            return found;
+        }
+
+        int pending = 2;
+        SourceFunc resume = list_devices.callback;
+        context.get_sink_info_list ((c, info, eol) => {
+            if (eol > 0) {
+                if (--pending == 0) {
+                    Idle.add ((owned) resume);
+                }
+
+                return;
+            }
+
+            if (info != null) {
+                var device = new Device ();
+                device.name = info.name;
+                device.description = info.description ?? info.name;
+                device.kind = "sink";
+                found.add (device);
+            }
+        });
+        context.get_source_info_list ((c, info, eol) => {
+            if (eol > 0) {
+                if (--pending == 0) {
+                    Idle.add ((owned) resume);
+                }
+
+                return;
+            }
+
+            if (info != null) {
+                var device = new Device ();
+                device.name = info.name;
+                device.description = info.description ?? info.name;
+                device.kind = "source";
+                device.monitor = info.monitor_of_sink != PulseAudio.INVALID_INDEX;
+                found.add (device);
+            }
+        });
+        yield;
+        return found;
+    }
+
+    /* The index of the module, or uint32.MAX if it could not be loaded */
+    public async uint32 load_module (string name, string arguments) {
+        uint32 result = uint32.MAX;
+        if (context == null) {
+            return result;
+        }
+
+        SourceFunc resume = load_module.callback;
+        context.load_module (name, arguments, (c, index) => {
+            result = index;
+            Idle.add ((owned) resume);
+        });
+        yield;
+        return result;
+    }
+
+    public async bool unload_module (uint32 index) {
+        bool done = false;
+        if (context == null) {
+            return false;
+        }
+
+        SourceFunc resume = unload_module.callback;
+        context.unload_module (index, (c, success) => {
+            done = success > 0;
+            Idle.add ((owned) resume);
+        });
+        yield;
+        return done;
+    }
+
+    /* Starts telling us when outputs change */
+    public void watch_outputs () {
+        if (context == null) {
+            return;
+        }
+
+        context.set_subscribe_callback ((c, type, index) => sinks_changed ());
+        context.subscribe (PulseAudio.Context.SubscriptionMask.SINK | PulseAudio.Context.SubscriptionMask.SERVER);
+    }
+
+    /* The programs playing sound, as the sound system sees them */
+    public async GenericArray<App> list_apps () {
+        var found = new GenericArray<App> ();
+        if (context == null) {
+            return found;
+        }
+
+        SourceFunc resume = list_apps.callback;
+        context.get_sink_input_info_list ((c, info, eol) => {
+            if (eol > 0) {
+                Idle.add ((owned) resume);
+                return;
+            }
+
+            if (info != null) {
+                var app = new App ();
+                app.index = info.index;
+                app.name = info.proplist.gets ("application.name") ?? info.name ?? "";
+                found.add (app);
+            }
+        });
+        yield;
+        return found;
+    }
+
+    public async bool move_app (uint32 index, string sink_name) {
+        bool done = false;
+        if (context == null) {
+            return false;
+        }
+
+        SourceFunc resume = move_app.callback;
+        context.move_sink_input_by_name (index, sink_name, (c, success) => {
+            done = success > 0;
+            Idle.add ((owned) resume);
+        });
+        yield;
+        return done;
+    }
+
+    public async string default_sink () {
+        string name = "";
+        if (context == null) {
+            return name;
+        }
+
+        SourceFunc resume = default_sink.callback;
+        context.get_server_info ((c, info) => {
+            name = info != null ? (info.default_sink_name ?? "") : "";
+            Idle.add ((owned) resume);
+        });
+        yield;
+        return name;
+    }
+
+    public async bool set_default_sink (string name) {
+        bool done = false;
+        if (context == null) {
+            return false;
+        }
+
+        SourceFunc resume = set_default_sink.callback;
+        context.set_default_sink (name, (c, success) => {
+            done = success > 0;
+            Idle.add ((owned) resume);
+        });
+        yield;
+        return done;
+    }
+
+    public async GenericArray<Sink> list_sinks () {
+        var found = new GenericArray<Sink> ();
+        if (context == null) {
+            return found;
+        }
+
+        SourceFunc resume = list_sinks.callback;
+        context.get_sink_info_list ((c, info, eol) => {
+            if (eol > 0) {
+                Idle.add ((owned) resume);
+                return;
+            }
+
+            if (info != null) {
+                var sink = new Sink ();
+                sink.name = info.name;
+                sink.description = info.description ?? info.name;
+                if (info.active_port != null) {
+                    sink.port = ((PulseAudio.SinkPortInfo*) info.active_port)->name ?? "";
+                }
+
+                found.add (sink);
+            }
+        });
+        yield;
+        return found;
+    }
+}

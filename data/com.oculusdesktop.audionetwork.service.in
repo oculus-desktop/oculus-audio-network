@@ -1,0 +1,13 @@
+[Unit]
+Description=Oculus Desktop audio sharing between your devices on the tailnet
+After=gnome-session-initialized.target pipewire-pulse.service
+
+[Install]
+WantedBy=gnome-session-initialized.target
+
+[Service]
+Type=dbus
+BusName=com.oculusdesktop.AudioNetwork1
+ExecStart=@bindir@/com.oculusdesktop.audionetwork
+Restart=on-failure
+Slice=session.slice

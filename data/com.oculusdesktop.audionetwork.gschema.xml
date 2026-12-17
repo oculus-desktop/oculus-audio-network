@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema path="/com/oculusdesktop/audionetwork/" id="com.oculusdesktop.audionetwork">
+    <key type="b" name="share-enabled">
+      <default>false</default>
+      <summary>Share this computer's audio with your other devices</summary>
+      <description>When on, your own devices on the tailnet can listen to what plays here and play to this computer's outputs. Nothing is shared with other people's devices or outside the tailnet.</description>
+    </key>
+    <key type="s" name="connections">
+      <default>'[]'</default>
+      <summary>Audio from other computers to connect to at login</summary>
+      <description>A JSON list of {peer, kind, remote, latency} entries, kept by the audio network service.</description>
+    </key>
+    <key type="s" name="cast-devices">
+      <default>'[]'</default>
+      <summary>Chromecast devices added by address</summary>
+      <description>A JSON list of {name, ip}, for networks that do not announce devices.</description>
+    </key>
+    <key type="b" name="lan-enabled">
+      <default>false</default>
+      <summary>Also share with chosen devices on the local network</summary>
+      <description>Off by default. Only devices added by address can connect.</description>
+    </key>
+    <key type="s" name="lan-address">
+      <default>''</default>
+      <summary>This computer's address on the local network to share on</summary>
+      <description>One of this computer's addresses, chosen in Sound settings.</description>
+    </key>
+    <key type="s" name="lan-devices">
+      <default>'[]'</default>
+      <summary>Devices on the local network that may connect</summary>
+      <description>A JSON list of {name, ip}.</description>
+    </key>
+    <key type="b" name="airplay-send">
+      <default>false</default>
+      <summary>Find AirPlay speakers to play to</summary>
+      <description>When on, AirPlay speakers on the network appear as outputs.</description>
+    </key>
+    <key type="b" name="airplay-receive">
+      <default>false</default>
+      <summary>Let phones and computers play to this one over AirPlay</summary>
+      <description>Needs shairport-sync. Other devices on the local network must be able to reach it.</description>
+    </key>
+  </schema>
+</schemalist>
