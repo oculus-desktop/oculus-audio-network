@@ -195,6 +195,50 @@ public class AudioNetwork.Link : Object {
         return found;
     }
 
+    /* What is known of each program playing to the output called @sink_name, to tell which music player is behind it */
+    public async GenericArray<Mpris.Hint> hints_on_sink (string sink_name) {
+        var found = new GenericArray<Mpris.Hint> ();
+        if (context == null) {
+            return found;
+        }
+
+        uint32 sink_index = uint32.MAX;
+        SourceFunc resume_sink = hints_on_sink.callback;
+        context.get_sink_info_by_name (sink_name, (c, info, eol) => {
+            if (eol > 0) {
+                Idle.add ((owned) resume_sink);
+                return;
+            }
+
+            if (info != null) {
+                sink_index = info.index;
+            }
+        });
+        yield;
+        if (sink_index == uint32.MAX) {
+            return found;
+        }
+
+        SourceFunc resume = hints_on_sink.callback;
+        context.get_sink_input_info_list ((c, info, eol) => {
+            if (eol > 0) {
+                Idle.add ((owned) resume);
+                return;
+            }
+
+            if (info != null && info.sink == sink_index) {
+                var hint = new Mpris.Hint ();
+                hint.name = info.proplist.gets ("application.name") ?? "";
+                hint.binary = info.proplist.gets ("application.process.binary") ?? "";
+                hint.app_id = info.proplist.gets ("application.id") ?? info.proplist.gets ("pipewire.access.portal.app_id") ?? "";
+                hint.pid = (uint) uint64.parse (info.proplist.gets ("application.process.id") ?? "0");
+                found.add (hint);
+            }
+        });
+        yield;
+        return found;
+    }
+
     public async bool move_app (uint32 index, string sink_name) {
         bool done = false;
         if (context == null) {

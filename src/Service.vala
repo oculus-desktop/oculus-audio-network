@@ -56,6 +56,7 @@ public class AudioNetwork.Service : Object {
     private string[] lan_allowed = {};
     private uint announce_source = 0;
     private Cast cast;
+    private Mpris mpris;
 
     public Service (DBusConnection bus) {
         this.bus = bus;
@@ -63,12 +64,17 @@ public class AudioNetwork.Service : Object {
         sharing = settings.get_boolean ("share-enabled");
         cast = new Cast (bus, settings);
         cast.changed.connect (() => announce ());
+        mpris = new Mpris (bus);
+        cast.use_mpris (mpris);
     }
 
     /* JSON: the Chromecast devices this computer can play on, [{"id","name","model","ip","manual"}] */
     public string cast_devices { owned get { return cast.devices_json (); } }
-    /* JSON: what is being cast now: {"device","name","mode","state","error"} */
+    /* JSON: what is being cast now: {"device","name","mode","state","error","tracking","player_state","track"}; "track" is
+     * what the device says it is playing: {"title","artist","album","art"} */
     public string cast_state { owned get { return cast.state_json (); } }
+    /* Whether each song is shown on the device being cast to */
+    public bool cast_show_now_playing { get { return settings.get_boolean ("cast-show-now-playing"); } }
 
     /* Plays this computer's sound on a device. @what: "audio", or "screen" for a screen or window with its sound. */
     public async void start_cast (string device_id, string what) throws Error {
@@ -90,6 +96,16 @@ public class AudioNetwork.Service : Object {
         cast.remove_manual (id);
     }
 
+    /* Shows each song's title, artist and cover on the device, or only a fixed title */
+    public void set_cast_show_now_playing (bool show) throws Error {
+        cast.set_show_now_playing (show);
+    }
+
+    /* Moves where a song changes on this device by up to two seconds, for players that announce a song early or late */
+    public void set_cast_track_timing (string device_id, double seconds) throws Error {
+        cast.set_timing (device_id, seconds);
+    }
+
     [DBus (visible = false)]
     public async void start () {
         try {
@@ -102,6 +118,7 @@ public class AudioNetwork.Service : Object {
         }
 
         cast.start_discovery ();
+        mpris.watch.begin ();
         yield apply ();
         yield reconnect_saved ();
     }
@@ -607,6 +624,7 @@ public class AudioNetwork.Service : Object {
             properties.add ("{sv}", "Tunnels", new Variant.string (tunnels));
             properties.add ("{sv}", "CastDevices", new Variant.string (cast.devices_json ()));
             properties.add ("{sv}", "CastState", new Variant.string (cast.state_json ()));
+            properties.add ("{sv}", "CastShowNowPlaying", new Variant.boolean (cast_show_now_playing));
             properties.add ("{sv}", "LanEnabled", new Variant.boolean (lan_enabled));
             properties.add ("{sv}", "LanAddress", new Variant.string (lan_address));
             properties.add ("{sv}", "LanDevices", new Variant.string (lan_devices));

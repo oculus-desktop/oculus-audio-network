@@ -191,6 +191,118 @@ namespace AudioNetwork.CastProtocol {
         return false;
     }
 
+    /* One program in the device's queue: a track, with what to show while it plays. @art: a web address the device can
+     * fetch the cover from, or "". @live: it is still being made as the device plays it, so it is not to wait for a
+     * buffer to fill. */
+    public Json.Node queue_item (string url, string title, string artist, string album, string art, int segment, bool live = false) {
+        var builder = new Json.Builder ();
+        builder.begin_object ();
+        builder.set_member_name ("autoplay").add_boolean_value (true);
+        builder.set_member_name ("preloadTime").add_int_value (5);
+        builder.set_member_name ("customData").begin_object ().set_member_name ("segment").add_int_value (segment).end_object ();
+        builder.set_member_name ("media").begin_object ();
+        builder.set_member_name ("contentId").add_string_value (url);
+        builder.set_member_name ("contentType").add_string_value ("audio/mpeg");
+        builder.set_member_name ("streamType").add_string_value (live ? "LIVE" : "BUFFERED");
+        builder.set_member_name ("metadata").begin_object ();
+        builder.set_member_name ("metadataType").add_int_value (3);
+        builder.set_member_name ("title").add_string_value (title);
+        if (artist != "") {
+            builder.set_member_name ("artist").add_string_value (artist);
+        }
+
+        if (album != "") {
+            builder.set_member_name ("albumName").add_string_value (album);
+        }
+
+        if (art != "") {
+            builder.set_member_name ("images").begin_array ().begin_object ();
+            builder.set_member_name ("url").add_string_value (art);
+            builder.end_object ().end_array ();
+        }
+
+        builder.end_object ();
+        builder.end_object ();
+        builder.end_object ();
+        return builder.get_root ();
+    }
+
+    private string node_text (Json.Node node) {
+        return Json.to_string (node, false);
+    }
+
+    /* Starts a queue with one program; the device numbers the programs from 1 in the order it is given them */
+    public string queue_load_payload (string session, Json.Node item, int id) {
+        return ("{\"type\":\"QUEUE_LOAD\",\"requestId\":%d,\"sessionId\":%s,\"repeatMode\":\"REPEAT_OFF\","
+                + "\"startIndex\":0,\"items\":[%s]}").printf (id, quote (session), node_text (item));
+    }
+
+    /* Adds a program to the end of a queue that is playing; @media_session comes from the device's status */
+    public string queue_insert_payload (int media_session, Json.Node item, int id) {
+        return "{\"type\":\"QUEUE_INSERT\",\"requestId\":%d,\"mediaSessionId\":%d,\"items\":[%s]}".printf (
+            id, media_session, node_text (item));
+    }
+
+    public string get_status_payload (int id) {
+        return "{\"type\":\"GET_STATUS\",\"requestId\":%d}".printf (id);
+    }
+
+    /* What the device says it is doing */
+    public class MediaStatus {
+        /* "IDLE", "BUFFERING", "PLAYING" or "PAUSED" */
+        public string player_state = "";
+        /* When IDLE: "FINISHED", "ERROR", "INTERRUPTED" or "CANCELLED" */
+        public string idle_reason = "";
+        public int current_item = 0;
+        public int media_session = 0;
+        public double current_time = 0;
+    }
+
+    /* The first state in a status message, or null if it is not one or holds none */
+    public MediaStatus? media_status_from (string payload) {
+        try {
+            var root = Json.from_string (payload).get_object ();
+            if (root.get_string_member_with_default ("type", "") != "MEDIA_STATUS" || !root.has_member ("status")) {
+                return null;
+            }
+
+            var list = root.get_array_member ("status");
+            if (list.get_length () == 0) {
+                return null;
+            }
+
+            var entry = list.get_object_element (0);
+            var status = new MediaStatus ();
+            status.player_state = entry.get_string_member_with_default ("playerState", "");
+            status.idle_reason = entry.get_string_member_with_default ("idleReason", "");
+            status.current_item = (int) entry.get_int_member_with_default ("currentItemId", 0);
+            status.media_session = (int) entry.get_int_member_with_default ("mediaSessionId", 0);
+            status.current_time = entry.get_double_member_with_default ("currentTime", 0);
+            return status;
+        } catch (Error e) {
+            debug ("Media status: %s", e.message);
+            return null;
+        }
+    }
+
+    /* The numbers the device gave the programs we added, from a message about the queue changing */
+    public int[] inserted_items (string payload) {
+        int[] ids = {};
+        try {
+            var root = Json.from_string (payload).get_object ();
+            if (root.get_string_member_with_default ("type", "") == "QUEUE_CHANGE"
+                && root.get_string_member_with_default ("changeType", "") == "INSERT" && root.has_member ("itemIds")) {
+                foreach (var element in root.get_array_member ("itemIds").get_elements ()) {
+                    ids += (int) element.get_int ();
+                }
+            }
+        } catch (Error e) {
+            debug ("Queue change: %s", e.message);
+        }
+
+        return ids;
+    }
+
     public string message_type (string payload) {
         try {
             return Json.from_string (payload).get_object ().get_string_member_with_default ("type", "");

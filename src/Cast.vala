@@ -10,6 +10,14 @@
 public class AudioNetwork.Cast : Object {
     private const string OUTPUT_PREFIX = "oculus-cast.";
     private const int SECONDS_TO_ANSWER = 15;
+    /* A Chromecast can get stuck on a piece shorter than a few seconds, so a song's piece is never shorter than this, and
+     * a quick run through several songs becomes one piece */
+    private const int64 MIN_PIECE = 8 * Stream.BYTES_PER_SECOND;
+    /* The device does not play a piece until it has several seconds of it, and at the pace the sound is made it never gets
+     * them. So it is given the first piece only once this much is made, and then runs this far behind. */
+    private const int64 PREROLL = 8 * Stream.BYTES_PER_SECOND;
+    /* How long the device may sit buffering without moving before its queue is started over */
+    private const int64 STALLED = 20 * 1000000;
 
     public class Device {
         public string id;
@@ -173,6 +181,42 @@ public class AudioNetwork.Cast : Object {
     private string? portal_session = null;
     private int starting = 0;
 
+    /* Audio: what is encoded is kept, and each song is sent to the device as a piece of it with its own title and cover */
+    private class Segment {
+        public int id;
+        public int64 start;
+        public int64 end = -1;
+        public Mpris.Track? track;
+        /* The cover: a web address the device reaches itself, or a picture on this computer that is served to it */
+        public string art_remote = "";
+        public string art_file = "";
+        /* The number the device gave it, 0 until it has */
+        public int item = 0;
+    }
+
+    public signal void progress ();
+
+    private Mpris? mpris;
+    private Stream? stream;
+    private Subprocess? capture;
+    private GenericArray<Segment> segments = new GenericArray<Segment> ();
+    private int next_segment = 1;
+    private Queue<Segment> awaiting_item = new Queue<Segment> ();
+    private Queue<Segment> unsent = new Queue<Segment> ();
+    private int media_session = 0;
+    private Segment? shown = null;
+    private string device_state = "";
+    private bool seen_playing = false;
+    private string web_base = "";
+    private uint poll_source = 0;
+    private uint change_source = 0;
+    private int64 change_position = -1;
+    private int64 change_time = 0;
+    private int64 last_progress = 0;
+    private double last_time = 0;
+    private int last_item = 0;
+    private int restarts = 0;
+
     public Cast (DBusConnection bus, Settings settings) {
         this.bus = bus;
         this.settings = settings;
@@ -190,6 +234,7 @@ public class AudioNetwork.Cast : Object {
             entry.set_string_member ("model", device.model);
             entry.set_string_member ("ip", device.ip);
             entry.set_boolean_member ("manual", device.manual);
+            entry.set_double_member ("timing", timing_for (device.id));
             list.add_object_element (entry);
         }
 
@@ -206,6 +251,18 @@ public class AudioNetwork.Cast : Object {
         object.set_string_member ("mode", mode);
         object.set_string_member ("state", state);
         object.set_string_member ("error", failure);
+        object.set_boolean_member ("tracking", mode == "audio" && state != "" && tracking_enabled ());
+        object.set_string_member ("player_state", device_state);
+        var heard = shown ?? (segments.length > 0 ? segments[0] : null);
+        if (mode == "audio" && state != "" && heard != null && heard.track != null) {
+            var track = new Json.Object ();
+            track.set_string_member ("title", heard.track.title);
+            track.set_string_member ("artist", heard.track.artist);
+            track.set_string_member ("album", heard.track.album);
+            track.set_string_member ("art", heard.track.art_url);
+            object.set_object_member ("track", track);
+        }
+
         var node = new Json.Node (Json.NodeType.OBJECT);
         node.set_object (object);
         return Json.to_string (node, false);
@@ -213,6 +270,51 @@ public class AudioNetwork.Cast : Object {
 
     public void use_link (Link link) {
         this.link = link;
+    }
+
+    public void use_mpris (Mpris mpris) {
+        this.mpris = mpris;
+        mpris.track_changed.connect ((track) => on_track_changed ());
+    }
+
+    private bool tracking_enabled () {
+        return mpris != null && settings.get_boolean ("cast-show-now-playing");
+    }
+
+    /* Seconds to wait after a player announces a song before the piece is cut, for one that announces it early. It cannot be
+     * negative: the device already has the sound up to the live edge, so cutting earlier would play the end of the last song
+     * twice. */
+    public double timing_for (string id) {
+        try {
+            return Json.from_string (settings.get_string ("cast-track-timing")).get_object ()
+                    .get_double_member_with_default (id, 0.0).clamp (0.0, 2.0);
+        } catch (Error e) {
+            return 0.0;
+        }
+    }
+
+    public void set_timing (string id, double seconds) throws Error {
+        if (devices[id] == null) {
+            throw new DBusError.INVALID_ARGS ("Not a device that can be cast to");
+        }
+
+        var all = new Json.Object ();
+        try {
+            all = Json.from_string (settings.get_string ("cast-track-timing")).get_object ();
+        } catch (Error e) {
+            debug ("Saved timings: %s", e.message);
+        }
+
+        all.set_double_member (id, seconds.clamp (0.0, 2.0));
+        var node = new Json.Node (Json.NodeType.OBJECT);
+        node.set_object (all);
+        settings.set_string ("cast-track-timing", Json.to_string (node, false));
+        changed ();
+    }
+
+    public void set_show_now_playing (bool show) {
+        settings.set_boolean ("cast-show-now-playing", show);
+        changed ();
     }
 
     public void start_discovery () {
@@ -421,8 +523,10 @@ public class AudioNetwork.Cast : Object {
             }
         });
 
+        chan.received.connect ((message) => on_message (message));
+
         // The web address the device fetches from: this computer, on the address it reached the device from
-        var url = yield open_web (device, what, chan.local_address, video_fd_node, video_fd);
+        web_base = yield open_web (device, what, chan.local_address, video_fd_node, video_fd);
 
         chan.send ("sender-0", "receiver-0", CastProtocol.CONNECTION, CastProtocol.connect_payload ());
         var launched = yield wait_for_launch (chan);
@@ -435,10 +539,331 @@ public class AudioNetwork.Cast : Object {
         }
 
         chan.send ("sender-0", transport_id, CastProtocol.CONNECTION, CastProtocol.connect_payload ());
-        chan.send ("sender-0", transport_id, CastProtocol.MEDIA,
-                   CastProtocol.load_payload (session_id, url, what == "screen" ? "video/webm" : "audio/mpeg",
-                                              what == "screen" ? "Screen" : "Sound from this computer", request_counter++));
+        if (what == "screen") {
+            chan.send ("sender-0", transport_id, CastProtocol.MEDIA,
+                       CastProtocol.load_payload (session_id, web_base + "/cast.webm", "video/webm", "Screen", request_counter++));
+        } else {
+            yield begin_audio (chan);
+        }
+
         state = "casting";
+        changed ();
+    }
+
+    /* Audio goes out as a queue with one piece for each song, each cut where the song starts in the sound */
+    private async void begin_audio (Channel chan) {
+        stream = new Stream ();
+        stream.grew.connect (() => progress ());
+        awaiting_item.clear ();
+        unsent.clear ();
+        segments = new GenericArray<Segment> ();
+        next_segment = 1;
+        media_session = 0;
+        shown = null;
+        device_state = "";
+        seen_playing = false;
+        last_progress = get_monotonic_time ();
+        restarts = 0;
+
+        Mpris.Track? track = null;
+        if (tracking_enabled ()) {
+            mpris.following = true;
+            yield refresh_hints ();
+            mpris.refresh ();
+            track = mpris.playing_now ();
+        }
+
+        start_capture ();
+        var waited = get_monotonic_time ();
+        while (stream != null && stream.total < PREROLL && get_monotonic_time () - waited < 25 * 1000000) {
+            yield wait_progress ();
+        }
+
+        if (stream == null || channel != chan) {
+            return;
+        }
+
+        if (tracking_enabled ()) {
+            track = mpris.playing_now () ?? track;
+        }
+
+        last_progress = get_monotonic_time ();
+        var first = new_segment (0, track);
+        chan.send ("sender-0", transport_id, CastProtocol.MEDIA,
+                   CastProtocol.queue_load_payload (session_id, queue_item_for (first), request_counter++));
+        poll_source = Timeout.add_seconds (2, () => {
+            if (channel != null && transport_id != "" && stream != null && device_state != "PAUSED"
+                && get_monotonic_time () - last_progress > STALLED) {
+                restart_queue ();
+            }
+
+            if (channel != null && transport_id != "") {
+                debug ("Sound made so far: %lld bytes (whole frames %lld)", stream != null ? stream.total : 0, stream != null ? stream.whole_end : 0);
+                channel.send ("sender-0", transport_id, CastProtocol.MEDIA, CastProtocol.get_status_payload (request_counter++));
+                refresh_hints.begin ();
+            }
+
+            return channel != null;
+        });
+    }
+
+    private async void refresh_hints () {
+        if (mpris == null || link == null || sink_name == "") {
+            return;
+        }
+
+        var found = yield link.hints_on_sink (sink_name);
+        Mpris.Hint[] list = {};
+        for (int i = 0; i < found.length; i++) {
+            list += found[i];
+        }
+
+        mpris.use_hints (list);
+    }
+
+    private Segment new_segment (int64 start, Mpris.Track? track) {
+        var segment = new Segment ();
+        segment.id = next_segment++;
+        segment.start = start;
+        segment.track = track;
+        if (track != null && track.art_url != "") {
+            if (track.art_url.has_prefix ("http://") || track.art_url.has_prefix ("https://")) {
+                segment.art_remote = track.art_url;
+            } else if (track.art_url.has_prefix ("file://")) {
+                segment.art_file = File.new_for_uri (track.art_url).get_path () ?? "";
+            }
+        }
+
+        segments.add (segment);
+        return segment;
+    }
+
+    private Json.Node queue_item_for (Segment segment, bool live = false) {
+        var track = segment.track;
+        var art = segment.art_remote != "" ? segment.art_remote
+            : segment.art_file != "" ? "%s/art/%d".printf (web_base, segment.id) : "";
+        return CastProtocol.queue_item ("%s/seg/%d.mp3".printf (web_base, segment.id),
+                                        track != null ? track.title : "Sound from this computer",
+                                        track != null ? track.artist : "", track != null ? track.album : "", art, segment.id,
+                                        live);
+    }
+
+    private void start_capture () {
+        string[] argv = { "gst-launch-1.0", "-q", "pulsesrc", "device=" + sink_name + ".monitor", "do-timestamp=true", "!",
+                          "audioconvert", "!", "audioresample", "!", "audio/x-raw,rate=44100,channels=2", "!", "lamemp3enc",
+                          "target=bitrate", "cbr=true", "bitrate=192", "!", "fdsink", "fd=1" };
+        try {
+            var launcher = new SubprocessLauncher (SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_SILENCE);
+            capture = launcher.spawnv (argv);
+            pump.begin (capture, stream);
+        } catch (Error e) {
+            warning ("Starting the encoder: %s", e.message);
+            failure = "The sound could not be encoded";
+            stop.begin ();
+        }
+    }
+
+    private async void pump (Subprocess process, Stream into) {
+        var input = process.get_stdout_pipe ();
+        // For measuring: OCULUS_CAST_DUMP=<file> keeps a copy of the encoded sound
+        FileOutputStream? dump = null;
+        var dump_path = Environment.get_variable ("OCULUS_CAST_DUMP");
+        if (dump_path != null) {
+            try {
+                dump = File.new_for_path (dump_path).replace (null, false, FileCreateFlags.NONE);
+            } catch (Error e) {
+                debug ("Dump: %s", e.message);
+            }
+        }
+
+        try {
+            while (true) {
+                var chunk = yield input.read_bytes_async (16384);
+                if (chunk.get_size () == 0) {
+                    break;
+                }
+
+                into.add (chunk.get_data ());
+                if (dump != null) {
+                    dump.write (chunk.get_data ());
+                }
+            }
+        } catch (Error e) {
+            debug ("Reading the encoder: %s", e.message);
+        }
+
+        if (capture == process && target != null) {
+            failure = "The sound stopped";
+            stop.begin ();
+        }
+    }
+
+    /* The player says a different song is playing. It is cut where the sound is now, and where it is heard on the device
+     * is where that part of the sound is played, so nothing about the device's delay needs knowing. */
+    private void on_track_changed () {
+        if (mode != "audio" || state == "" || stream == null || !tracking_enabled ()) {
+            return;
+        }
+
+        var offset = target != null ? timing_for (target.id) : 0.0;
+        var now = get_monotonic_time ();
+        if (change_source == 0) {
+            change_position = stream.whole_end;
+            change_time = now;
+        } else {
+            Source.remove (change_source);
+        }
+
+        // A player announces a change in steps, and a late offset waits until that part of the sound has been made
+        var settle = now + 600000;
+        var due = int64.max (settle, change_time + (int64) (offset * 1000000));
+        change_source = Timeout.add ((uint) ((due - now) / 1000), () => {
+            change_source = 0;
+            cut_for_new_song (offset);
+            return Source.REMOVE;
+        });
+    }
+
+    private void cut_for_new_song (double offset) {
+        if (stream == null || segments.length == 0 || channel == null) {
+            return;
+        }
+
+        var last = segments[segments.length - 1];
+        var track = mpris.playing_now () ?? mpris.current;
+        if (track == null || (last.track != null && track.same_as (last.track))) {
+            change_position = -1;
+            return;
+        }
+
+        var cut = stream.cut_near (change_position, offset, last.start);
+        var earliest = last.start + MIN_PIECE;
+        if (cut < earliest) {
+            if (stream.whole_end < earliest) {
+                // Not enough of the last song has been made yet: cut when there is, with the song that is playing then
+                change_source = Timeout.add (500, () => {
+                    change_source = 0;
+                    cut_for_new_song (offset);
+                    return Source.REMOVE;
+                });
+                return;
+            }
+
+            cut = stream.cut_at_or_after (earliest);
+        }
+
+        change_position = -1;
+        last.end = cut;
+        var segment = new_segment (cut, track);
+        debug ("New song \"%s\" cut at %lld (last piece from %lld)", track.title, cut, last.start);
+        if (media_session == 0) {
+            unsent.push_tail (segment);
+        } else {
+            send_insert (segment);
+        }
+
+        progress ();
+        changed ();
+    }
+
+    /* The device is not moving: start its queue again from the sound being made now, with the song playing now */
+    private void restart_queue () {
+        last_progress = get_monotonic_time ();
+        if (++restarts > 3) {
+            failure = "%s stopped playing".printf (target != null ? target.name : "The device");
+            stop.begin ();
+            return;
+        }
+
+        debug ("The device is stuck; starting its queue again");
+        var heard = segments.length > 0 ? segments[segments.length - 1].track : null;
+        var track = tracking_enabled () ? (mpris.playing_now () ?? heard) : null;
+        awaiting_item.clear ();
+        unsent.clear ();
+        media_session = 0;
+        shown = null;
+        device_state = "";
+        seen_playing = false;
+        if (segments.length > 0) {
+            segments[segments.length - 1].end = stream.whole_end;
+        }
+
+        var first = new_segment (stream.whole_end, track);
+        channel.send ("sender-0", transport_id, CastProtocol.MEDIA,
+                      CastProtocol.queue_load_payload (session_id, queue_item_for (first, true), request_counter++));
+        progress ();
+        changed ();
+    }
+
+    private void send_insert (Segment segment) {
+        awaiting_item.push_tail (segment);
+        channel.send ("sender-0", transport_id, CastProtocol.MEDIA,
+                      CastProtocol.queue_insert_payload (media_session, queue_item_for (segment), request_counter++));
+    }
+
+    private void on_message (CastProtocol.Message message) {
+        if (message.name_space != CastProtocol.MEDIA || mode != "audio") {
+            return;
+        }
+
+        foreach (var id in CastProtocol.inserted_items (message.payload)) {
+            var segment = awaiting_item.pop_head ();
+            if (segment != null) {
+                segment.item = id;
+            }
+        }
+
+        var status = CastProtocol.media_status_from (message.payload);
+        if (status == null) {
+            return;
+        }
+
+        if (status.media_session > 0 && media_session != status.media_session) {
+            media_session = status.media_session;
+            while (!unsent.is_empty ()) {
+                send_insert (unsent.pop_head ());
+            }
+        }
+
+        // The first piece is the one the device numbered first
+        if (segments.length > 0 && segments[0].item == 0 && status.current_item != 0) {
+            segments[0].item = status.current_item;
+        }
+
+        debug ("Device: %s %s item %d time %.1f (pieces %d)", status.player_state, status.idle_reason, status.current_item,
+               status.current_time, segments.length);
+        if (status.current_item != last_item || status.current_time > last_time + 0.01
+            || (status.player_state == "PLAYING" && status.current_time >= last_time)) {
+            last_progress = get_monotonic_time ();
+        }
+
+        last_item = status.current_item;
+        last_time = status.current_time;
+        device_state = status.player_state;
+        if (status.player_state == "PLAYING") {
+            seen_playing = true;
+        }
+
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].item == status.current_item && status.current_item != 0) {
+                shown = segments[i];
+            }
+        }
+
+        if (status.player_state == "IDLE" && state != "") {
+            var reason = status.idle_reason;
+            if (reason == "ERROR") {
+                failure = "%s could not play the sound".printf (target != null ? target.name : "The device");
+                stop.begin ();
+            } else if ((reason == "INTERRUPTED" || reason == "CANCELLED") && seen_playing) {
+                // Something else was cast to the device
+                stop.begin ();
+            } else if (reason == "FINISHED" && shown != null && shown == segments[segments.length - 1]) {
+                failure = "%s stopped playing".printf (target != null ? target.name : "The device");
+                stop.begin ();
+            }
+        }
+
         changed ();
     }
 
@@ -495,6 +920,33 @@ public class AudioNetwork.Cast : Object {
 
         session_id = "";
         transport_id = "";
+        if (poll_source != 0) {
+            Source.remove (poll_source);
+            poll_source = 0;
+        }
+
+        if (change_source != 0) {
+            Source.remove (change_source);
+            change_source = 0;
+        }
+
+        if (mpris != null) {
+            mpris.following = false;
+        }
+
+        if (capture != null) {
+            capture.force_exit ();
+            capture = null;
+        }
+
+        stream = null;
+        segments = new GenericArray<Segment> ();
+        awaiting_item.clear ();
+        unsent.clear ();
+        media_session = 0;
+        shown = null;
+        device_state = "";
+        progress ();
         if (encoder != null) {
             encoder.force_exit ();
             encoder = null;
@@ -542,21 +994,44 @@ public class AudioNetwork.Cast : Object {
         yield;
     }
 
-    /* Starts the web server that gives the device the sound (and picture); returns the address to tell it */
+    /* Starts the web server that gives the device the sound (and picture); returns the address the pieces are below */
     private async string open_web (Device device, string what, string local_address, string? node, int fd) throws Error {
         web = new Soup.Server (null);
-        var path = what == "screen" ? "/cast.webm" : "/cast.mp3";
         var remote_ip = device.ip;
         var monitor = sink_name + ".monitor";
-        web.add_handler (path, (server, message, request_path, query) => {
-            // Only the device that is being cast to may fetch
-            if (message.get_remote_host () != remote_ip) {
-                message.set_status (403, null);
-                return;
-            }
+        if (what == "screen") {
+            web.add_handler ("/cast.webm", (server, message, request_path, query) => {
+                // Only the device that is being cast to may fetch
+                if (message.get_remote_host () != remote_ip) {
+                    message.set_status (403, null);
+                    return;
+                }
 
-            serve.begin (message, what, monitor, node, fd);
-        });
+                serve.begin (message, what, monitor, node, fd);
+            });
+        } else {
+            web.add_handler ("/seg/", (server, message, request_path, query) => {
+                var segment = segment_for (request_path, "/seg/");
+                if (message.get_remote_host () != remote_ip || stream == null) {
+                    message.set_status (403, null);
+                } else if (segment == null) {
+                    message.set_status (404, null);
+                } else {
+                    serve_segment.begin (message, segment);
+                }
+            });
+            web.add_handler ("/art/", (server, message, request_path, query) => {
+                var segment = segment_for (request_path, "/art/");
+                if (message.get_remote_host () != remote_ip) {
+                    message.set_status (403, null);
+                } else if (segment == null || segment.art_file == "") {
+                    message.set_status (404, null);
+                } else {
+                    serve_art.begin (message, segment);
+                }
+            });
+        }
+
         web.listen (new InetSocketAddress.from_string (local_address, 0), 0);
         uint16 port = 0;
         foreach (var uri in web.get_uris ()) {
@@ -567,7 +1042,127 @@ public class AudioNetwork.Cast : Object {
             throw new IOError.FAILED ("Could not open a port to send sound from");
         }
 
-        return "http://%s:%u%s".printf (local_address, port, path);
+        return "http://%s:%u".printf (local_address, port);
+    }
+
+    /* The piece a path such as /seg/3.mp3 names; null if there is none */
+    private Segment? segment_for (string path, string prefix) {
+        var name = path.substring (prefix.length);
+        var dot = name.index_of_char ('.');
+        if (dot >= 0) {
+            name = name.substring (0, dot);
+        }
+
+        int64 id;
+        if (!int64.try_parse (name, out id)) {
+            return null;
+        }
+
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].id == id) {
+                return segments[i];
+            }
+        }
+
+        return null;
+    }
+
+    /* A song's piece of the sound, from where it starts to where the next song starts (or as it is made, for the last) */
+    private async void serve_segment (Soup.ServerMessage message, Segment segment) {
+        var source = stream;
+        message.set_status (200, null);
+        var headers = message.get_response_headers ();
+        headers.set_encoding (Soup.Encoding.CHUNKED);
+        headers.append ("Cache-Control", "no-store");
+        headers.set_content_type ("audio/mpeg", null);
+        message.pause ();
+
+        bool gone = false;
+        message.finished.connect (() => gone = true);
+        message.disconnected.connect (() => gone = true);
+        var body = message.get_response_body ();
+        body.set_accumulate (false);
+        int64 position = segment.start;
+        while (!gone && source != null && stream == source) {
+            position = source.start_of (position);
+            var chunk = source.read (position, segment.end, 16384);
+            if (chunk == null) {
+                if (segment.end >= 0 && position >= segment.end) {
+                    break;
+                }
+
+                yield wait_progress ();
+                continue;
+            }
+
+            position += (int64) chunk.get_size ();
+            body.append_bytes (chunk);
+            message.unpause ();
+            yield written (message);
+            if (!gone) {
+                message.pause ();
+            }
+        }
+
+        body.complete ();
+        message.unpause ();
+    }
+
+    /* Waits for more sound to be made, or for a piece to be given its end; never for long */
+    private async void wait_progress () {
+        ulong hook = 0;
+        uint timer = 0;
+        bool done = false;
+        SourceFunc resume = wait_progress.callback;
+        SourceFunc finish = () => {
+            if (!done) {
+                done = true;
+                disconnect (hook);
+                if (timer != 0) {
+                    Source.remove (timer);
+                }
+
+                Idle.add ((owned) resume);
+            }
+
+            return Source.REMOVE;
+        };
+        hook = progress.connect (() => finish ());
+        timer = Timeout.add (1500, () => {
+            timer = 0;
+            return finish ();
+        });
+        yield;
+    }
+
+    /* A cover from this computer, if it is a picture and not large */
+    private async void serve_art (Soup.ServerMessage message, Segment segment) {
+        message.pause ();
+        try {
+            var file = File.new_for_path (segment.art_file);
+            var info = yield file.query_info_async (FileAttribute.STANDARD_SIZE, FileQueryInfoFlags.NONE);
+            if (info.get_size () > 5 * 1024 * 1024) {
+                throw new IOError.FAILED ("Too large");
+            }
+
+            uint8[] data;
+            yield file.load_contents_async (null, out data, null);
+            bool uncertain;
+            var type = ContentType.guess (null, data, out uncertain);
+            var mime = ContentType.get_mime_type (type) ?? "";
+            if (mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" && mime != "image/gif") {
+                throw new IOError.FAILED ("Not a picture");
+            }
+
+            message.set_status (200, null);
+            message.get_response_headers ().set_content_type (mime, null);
+            message.get_response_body ().append_take ((owned) data);
+        } catch (Error e) {
+            debug ("Cover %s: %s", segment.art_file, e.message);
+            message.set_status (404, null);
+        }
+
+        message.unpause ();
     }
 
     private async void serve (Soup.ServerMessage message, string what, string monitor, string? node, int fd) {

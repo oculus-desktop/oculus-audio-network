@@ -131,12 +131,135 @@ private void test_cast_protocol () {
     assert (CastProtocol.text_value ({ "id=abc" }, "fn") == null);
 }
 
+/* A made-up MP3 frame (MPEG-1 layer 3, 192 kbit/s, 44.1 kHz): the header is real, the rest is filled with @fill */
+private uint8[] fake_frame (bool padded, uint8 fill) {
+    var length = padded ? 627 : 626;
+    var frame = new uint8[length];
+    for (int i = 0; i < length; i++) {
+        frame[i] = fill;
+    }
+
+    frame[0] = 0xff;
+    frame[1] = 0xfb;
+    frame[2] = (uint8) (0xb0 | (padded ? 2 : 0));
+    frame[3] = 0x44;
+    return frame;
+}
+
+private void test_stream () {
+    var stream = new Stream ();
+    // Frames arriving in awkward pieces are still found whole
+    var all = new ByteArray ();
+    for (int i = 0; i < 40; i++) {
+        all.append (fake_frame (i % 3 == 0, (uint8) i));
+    }
+
+    int64 expected = all.len;
+    int cut_at = 0;
+    while (cut_at < (int) all.len) {
+        var piece = int.min (1000, (int) all.len - cut_at);
+        stream.add (all.data[cut_at:cut_at + piece]);
+        cut_at += piece;
+        assert (stream.whole_end <= stream.total);
+    }
+
+    assert (stream.total == expected && stream.whole_end == expected);
+
+    // A cut lands on the start of a frame, and two pieces together are the whole, each byte once
+    var cut = stream.cut_at_or_after (10000);
+    var check = 0;
+    int64 position = 0;
+    for (int i = 0; i < 40; i++) {
+        if (position >= 10000) {
+            assert (cut == position);
+            check = 1;
+            break;
+        }
+
+        position += (i % 3 == 0) ? 627 : 626;
+    }
+
+    assert (check == 1);
+    var first = stream.read (0, cut, 1 << 20);
+    var second = stream.read (cut, -1, 1 << 20);
+    assert (first != null && second != null);
+    assert (first.get_size () + second.get_size () == (size_t) expected);
+    assert (first.get_data ()[0] == 0xff && second.get_data ()[0] == 0xff && second.get_data ()[1] == 0xfb);
+
+    // A cut asked for beyond the end is the end; one a second back is earlier by about a second
+    assert (stream.cut_at_or_after (expected + 5) == stream.whole_end);
+    var back = stream.cut_near (stream.whole_end, -1.0, 0);
+    assert (back < stream.whole_end && stream.whole_end - back >= Stream.BYTES_PER_SECOND - 700
+            && stream.whole_end - back <= Stream.BYTES_PER_SECOND + 700);
+    // ...and never before the floor
+    assert (stream.cut_near (stream.whole_end, -1.0, stream.whole_end - 100) >= stream.whole_end - 100);
+
+    // A partial frame at the end is not a place to cut
+    var partial = fake_frame (false, 9);
+    stream.add (partial[0:300]);
+    assert (stream.whole_end == expected && stream.total == expected + 300);
+    stream.add (partial[300:partial.length]);
+    assert (stream.whole_end == expected + 626);
+
+    // Junk before a frame is skipped, and what is old goes
+    var rolling = new Stream ();
+    rolling.add ({ 0x00, 0x01, 0x02 });
+    rolling.add (fake_frame (false, 1));
+    assert (rolling.whole_end == 3 + 626);
+    for (int i = 0; i < 4000; i++) {
+        rolling.add (fake_frame (false, 2));
+    }
+
+    assert (rolling.base_position > 0 && rolling.total - rolling.base_position <= Stream.KEEP + 700);
+    // A position that has gone starts at the first byte kept
+    assert (rolling.start_of (0) == rolling.base_position);
+    assert (rolling.read (0, -1, 100).get_size () == 100);
+}
+
+private void test_cast_queue () {
+    var item = CastProtocol.queue_item ("http://10.0.0.1:1/seg/1.mp3", "a\"b", "Artist", "Album", "http://10.0.0.1:1/art/1", 1);
+    try {
+        var load = Json.from_string (CastProtocol.queue_load_payload ("sess", item, 5)).get_object ();
+        assert (load.get_string_member ("type") == "QUEUE_LOAD" && load.get_string_member ("sessionId") == "sess");
+        var first = load.get_array_member ("items").get_object_element (0);
+        var media = first.get_object_member ("media");
+        assert (media.get_string_member ("contentId") == "http://10.0.0.1:1/seg/1.mp3");
+        var metadata = media.get_object_member ("metadata");
+        assert (metadata.get_string_member ("title") == "a\"b" && metadata.get_string_member ("artist") == "Artist");
+        assert (metadata.get_int_member ("metadataType") == 3);
+        assert (metadata.get_array_member ("images").get_object_element (0).get_string_member ("url") == "http://10.0.0.1:1/art/1");
+
+        var bare = Json.from_string (CastProtocol.queue_insert_payload (
+            7, CastProtocol.queue_item ("u", "T", "", "", "", 2), 6)).get_object ();
+        assert (bare.get_int_member ("mediaSessionId") == 7);
+        assert (!bare.get_array_member ("items").get_object_element (0).get_object_member ("media")
+                .get_object_member ("metadata").has_member ("images"));
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+
+    var status = CastProtocol.media_status_from (
+        "{\"type\":\"MEDIA_STATUS\",\"status\":[{\"mediaSessionId\":1,\"playerState\":\"IDLE\",\"idleReason\":\"FINISHED\","
+        + "\"currentItemId\":2,\"currentTime\":12.5}]}");
+    assert (status != null && status.player_state == "IDLE" && status.idle_reason == "FINISHED");
+    assert (status.current_item == 2 && status.media_session == 1 && status.current_time == 12.5);
+    assert (CastProtocol.media_status_from ("{\"type\":\"MEDIA_STATUS\",\"status\":[]}") == null);
+    assert (CastProtocol.media_status_from ("{\"type\":\"RECEIVER_STATUS\"}") == null);
+    assert (CastProtocol.media_status_from ("nope") == null);
+
+    var ids = CastProtocol.inserted_items ("{\"type\":\"QUEUE_CHANGE\",\"changeType\":\"INSERT\",\"itemIds\":[4,5]}");
+    assert (ids.length == 2 && ids[0] == 4 && ids[1] == 5);
+    assert (CastProtocol.inserted_items ("{\"type\":\"QUEUE_CHANGE\",\"changeType\":\"REMOVE\",\"itemIds\":[4]}").length == 0);
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/allowed", test_allowed);
     Test.add_func ("/tunnel", test_tunnel);
     Test.add_func ("/chains", test_chains);
     Test.add_func ("/cast", test_cast_protocol);
+    Test.add_func ("/cast-queue", test_cast_queue);
+    Test.add_func ("/stream", test_stream);
     Test.add_func ("/rules", test_rules_state);
     return Test.run ();
 }

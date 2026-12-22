@@ -16,6 +16,16 @@
       <summary>Chromecast devices added by address</summary>
       <description>A JSON list of {name, ip}, for networks that do not announce devices.</description>
     </key>
+    <key type="b" name="cast-show-now-playing">
+      <default>true</default>
+      <summary>Show the song that is playing on the device being cast to</summary>
+      <description>When on, each song is sent to the device as its own item with its title, artist and cover, so the device shows what it is playing.</description>
+    </key>
+    <key type="s" name="cast-track-timing">
+      <default>'{}'</default>
+      <summary>Seconds to wait before a song changes on each device</summary>
+      <description>A JSON object: a device's id to seconds between 0 and 2. For players that announce a new song a little before it is heard.</description>
+    </key>
     <key type="b" name="lan-enabled">
       <default>false</default>
       <summary>Also share with chosen devices on the local network</summary>
