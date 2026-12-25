@@ -127,6 +127,9 @@ private async void devices_test () throws Error {
     // A service that cannot be resolved adds nothing
     yield Support.fake ("AddService", new Variant ("(ss)", "no-record", "127.0.0.23 1 0 fn=Gone id=g"));
     yield Support.until (() => cast.devices_json ().contains ("cast-g"), "found again");
+    // What goes is named by the service, which neither the name nor the id in its record has to match
+    yield Support.fake ("RemoveService", new Variant ("(s)", "no-record"));
+    yield Support.until (() => !cast.devices_json ().contains ("cast-g"), "gone by its service name");
 
     // By hand
     try {
@@ -354,8 +357,9 @@ private async void screen_test () throws Error {
     cast.start_discovery ();
     var id = yield discover (cast, device);
 
-    // Saying no to the picker, the desktop failing, and choosing nothing
-    foreach (var mode in new string[] { "Start:1", "CreateSession:2", "Start:empty" }) {
+    // Saying no to the picker, the desktop failing, choosing nothing, and a desktop that never answers (which is
+    // given half a minute)
+    foreach (var mode in new string[] { "Start:1", "CreateSession:2", "Start:empty", "CreateSession:silent" }) {
         yield Support.fake ("SetPortal", new Variant ("(s)", mode));
         var expected = mode == "CreateSession:2" ? "The desktop would not share the screen" : "No screen was chosen";
         try {

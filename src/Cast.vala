@@ -27,6 +27,8 @@ public class AudioNetwork.Cast : Object {
         public uint16 port = 8009;
         /* Added by hand rather than found on the network */
         public bool manual = false;
+        /* What the network calls its service, "" if added by hand */
+        public string service = "";
     }
 
     private class Channel : Object {
@@ -385,7 +387,7 @@ public class AudioNetwork.Cast : Object {
             var model = CastProtocol.text_value (records, "md") ?? "";
             // Only addresses on the local network are used, and only version 4 for now
             if (aprotocol == 0 && Rules.is_ip (address)) {
-                add_device (friendly, model, address, port, false, CastProtocol.text_value (records, "id") ?? name);
+                add_device (friendly, model, address, port, false, CastProtocol.text_value (records, "id") ?? name, name);
             }
         } catch (Error e) {
             debug ("Resolving %s: %s", name, e.message);
@@ -395,14 +397,15 @@ public class AudioNetwork.Cast : Object {
     private void forget_found (string service_name) {
         foreach (var id in devices.get_keys_as_array ()) {
             var device = devices[id];
-            if (!device.manual && (id == service_name || device.name == service_name) && target != device) {
+            if (!device.manual && device.service == service_name && target != device) {
                 devices.remove (id);
                 changed ();
             }
         }
     }
 
-    private void add_device (string name, string model, string ip, uint16 port, bool manual, string? key = null) {
+    private void add_device (string name, string model, string ip, uint16 port, bool manual, string? key = null,
+                             string service = "") {
         if (!Rules.is_ip (ip) || name.strip () == "") {
             return;
         }
@@ -414,6 +417,7 @@ public class AudioNetwork.Cast : Object {
         device.ip = ip;
         device.port = port == 0 ? 8009 : port;
         device.manual = manual;
+        device.service = service;
         devices[device.id] = device;
         changed ();
     }
@@ -1362,7 +1366,9 @@ public class AudioNetwork.Cast : Object {
                 Idle.add ((owned) resume);
             }
         });
-        var timer = Timeout.add_seconds (seconds, () => {
+        uint timer = 0;
+        timer = Timeout.add_seconds (seconds, () => {
+            timer = 0;
             if (!answered) {
                 answered = true;
                 Idle.add ((owned) resume);
@@ -1380,7 +1386,9 @@ public class AudioNetwork.Cast : Object {
 
         yield;
         bus.signal_unsubscribe (id);
-        Source.remove (timer);
+        if (timer != 0) {
+            Source.remove (timer);
+        }
         if (results == null || code == 1) {
             throw new IOError.CANCELLED ("No screen was chosen");
         }

@@ -47,8 +47,15 @@ while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $tries -lt 100 ]; do
 done
 wireplumber >"$TEST_DIR/wireplumber.log" 2>&1 &
 pids="$pids $!"
-pipewire-pulse >"$TEST_DIR/pipewire-pulse.log" 2>&1 &
-pids="$pids $!"
+# Started again when a test ends it, to play a sound server restart
+(
+    while [ ! -e "$TEST_DIR/stopping" ]; do
+        pipewire-pulse >>"$TEST_DIR/pipewire-pulse.log" 2>&1 &
+        echo $! >"$TEST_DIR/pipewire-pulse.pid"
+        wait $!
+    done
+) &
+loop=$!
 
 tries=0
 while [ ! -S "$XDG_RUNTIME_DIR/pulse/native" ] && [ $tries -lt 100 ]; do
@@ -59,7 +66,8 @@ done
 PATH="$FAKE_BIN:$PATH" "$@"
 status=$?
 # Only what this script started
-kill $pids 2>/dev/null
+: >"$TEST_DIR/stopping"
+kill $pids "$(cat "$TEST_DIR/pipewire-pulse.pid")" $loop 2>/dev/null
 wait 2>/dev/null
 # The servers' own complaints, to explain a failure
 [ $status -eq 0 ] || tail -n 20 "$TEST_DIR"/*.log >&2

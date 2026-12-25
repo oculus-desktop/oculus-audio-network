@@ -27,11 +27,14 @@ public class AudioNetwork.Link : Object {
 
     /* Outputs came, went or changed (or the default did) */
     public signal void sinks_changed ();
+    /* The server went away, as when it restarts: this link is of no more use */
+    public signal void lost ();
 
     private PulseAudio.GLibMainLoop loop = new PulseAudio.GLibMainLoop ();
     private PulseAudio.Context? context;
     private SourceFunc? waiting;
     private bool failed = false;
+    private bool connected = false;
     /* Connected and not closed */
     public bool ready { get { return context != null && !failed && context.get_state () == PulseAudio.Context.State.READY; } }
 
@@ -50,6 +53,16 @@ public class AudioNetwork.Link : Object {
             if (state == PulseAudio.Context.State.READY || state == PulseAudio.Context.State.FAILED
                 || state == PulseAudio.Context.State.TERMINATED) {
                 failed = state != PulseAudio.Context.State.READY;
+                if (!failed) {
+                    connected = true;
+                } else if (connected) {
+                    connected = false;
+                    Idle.add (() => {
+                        lost ();
+                        return Source.REMOVE;
+                    });
+                }
+
                 if (waiting != null) {
                     var resume = (owned) waiting;
                     waiting = null;

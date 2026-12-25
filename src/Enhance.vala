@@ -58,8 +58,7 @@ public class AudioNetwork.Enhance : Object {
                 return;
             }
 
-            link.sinks_changed.connect (() => check_rules.begin ());
-            link.watch_outputs ();
+            follow (link);
         } catch (Error e) {
             warning ("Starting: %s", e.message);
         }
@@ -146,10 +145,33 @@ public class AudioNetwork.Enhance : Object {
                 throw new IOError.NOT_CONNECTED ("The sound system is not running");
             }
 
-            fresh.sinks_changed.connect (() => check_rules.begin ());
-            fresh.watch_outputs ();
+            follow (fresh);
             link = fresh;
         }
+    }
+
+    private void follow (Link followed) {
+        followed.sinks_changed.connect (() => check_rules.begin ());
+        followed.lost.connect (() => restore.begin ());
+        followed.watch_outputs ();
+    }
+
+    /* Everything loaded into the sound system went with it: set it up again once it is back */
+    private async void restore () {
+        combined_module = uint32.MAX;
+        combined_args = "";
+        rule_state = {};
+        while (link == null || !link.ready) {
+            yield sleep (1000);
+            try {
+                yield ensure_link ();
+            } catch (Error e) {
+                debug ("Waiting for the sound system: %s", e.message);
+            }
+        }
+
+        yield apply_all ();
+        yield check_rules ();
     }
 
     /* @effects: JSON {"preset": "flat"|"bass"|"voice"|"treble"|"custom", "gains": [10 numbers], "night": bool,

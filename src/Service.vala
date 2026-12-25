@@ -411,15 +411,38 @@ public class AudioNetwork.Service : Object {
     }
 
     private async void ensure_own () throws Error {
-        if (own == null) {
+        if (own == null || !own.ready) {
             var link = new Link ();
             if (!yield link.open (null)) {
                 link.close ();
                 throw new IOError.NOT_CONNECTED ("The sound system is not running");
             }
 
+            link.lost.connect (() => restore.begin ());
             own = link;
         }
+    }
+
+    /* Everything loaded into the sound system went with it: load it again once it is back */
+    private async void restore () {
+        open_tunnels.remove_all ();
+        airplay_module = uint32.MAX;
+        announce ();
+        while (own == null || !own.ready) {
+            Timeout.add_seconds (1, () => {
+                restore.callback ();
+                return Source.REMOVE;
+            });
+            yield;
+            try {
+                yield ensure_own ();
+            } catch (Error e) {
+                debug ("Waiting for the sound system: %s", e.message);
+            }
+        }
+
+        yield apply ();
+        yield reconnect_saved ();
     }
 
     /* The name of the owner's online peer at @ip, or null */

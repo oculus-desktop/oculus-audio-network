@@ -349,12 +349,56 @@ private async void daemon_test () throws Error {
     assert_cmpint (daemon.get_exit_status (), CompareOperator.EQ, 0);
 }
 
+/* The connections, the sharing and the combined output come back when the sound server does */
+private async void restart_test () throws Error {
+    var link = Support.link;
+    var settings = new Settings ("com.oculusdesktop.audionetwork");
+    var door = "listen=%s port=4713 auth-anonymous=1".printf (OTHER);
+    assert_true ((yield link.load_module ("module-native-protocol-tcp", door)) != uint32.MAX);
+    settings.set_string ("connections", """[{"id":"old","peer":"127.0.0.3","kind":"source","remote":"hw.monitor",
+        "latency":"low"}]""");
+    new Settings ("com.oculusdesktop.audioenhance").set_strv ("combined-outputs", { "hw", "hw2" });
+    yield Support.fake ("SetTailscale", new Variant ("(sss)", "Running", ME, peers (true)));
+
+    var service = new Service (Support.bus ());
+    yield service.start ();
+    var enhance = new Enhance (Support.bus ());
+    yield enhance.start ();
+    assert_true (service.tunnels.contains ("oculus-net.laptop.hw-monitor"));
+    yield Support.until_sink (link, "oculus-combined", true);
+
+    var pid = int.parse (Support.read ("pipewire-pulse.pid"));
+    assert_cmpint (pid, CompareOperator.GT, 1);
+    Posix.kill (pid, Posix.Signal.KILL);
+    yield Support.until (() => !link.ready, "the sound server gone");
+    yield Support.until (() => service.tunnels == "[]", "the connection dropped");
+
+    var again = yield Support.sound ();
+    assert_true ((yield again.load_module ("module-native-protocol-tcp", door)) != uint32.MAX);
+    yield Support.until (() => service.tunnels.contains ("oculus-net.laptop.hw-monitor"), "connected again", 20);
+    yield Support.until_sink (again, "oculus-combined", true);
+    enhance.stop ();
+    again.close ();
+}
+
 public void add_service_tests () {
     unowned TestSuite service_suite = Support.suite ("service");
     Support.add (service_suite, "sharing", (done) => {
         service_test.begin ((obj, res) => {
             try {
                 service_test.end (res);
+            } catch (Error e) {
+                error ("%s", e.message);
+            }
+
+            done ();
+        });
+    });
+    unowned TestSuite restart_suite = Support.suite ("restart");
+    Support.add (restart_suite, "sound-server", (done) => {
+        restart_test.begin ((obj, res) => {
+            try {
+                restart_test.end (res);
             } catch (Error e) {
                 error ("%s", e.message);
             }

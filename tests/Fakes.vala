@@ -104,6 +104,11 @@ public class FakePortal : Object {
             code = (uint) int.parse (mode.split (":")[1]);
         }
 
+        // A desktop that never answers
+        if (mode == step + ":silent") {
+            return new ObjectPath (path);
+        }
+
         var reply = new Variant ("(ua{sv})", code, results);
         Idle.add (() => {
             try {

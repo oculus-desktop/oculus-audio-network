@@ -14,7 +14,7 @@ test_schemas = custom_target('test-schemas',
     build_by_default: false)
 
 with_sound = find_program('with-sound.sh')
-foreach name : ['link', 'service', 'enhance', 'mpris', 'cast', 'screen', 'daemon']
+foreach name : ['link', 'service', 'enhance', 'restart', 'mpris', 'cast', 'screen', 'daemon']
     test(name, with_sound,
         args: [test_services, '-p', '/' + name],
         env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir(),
