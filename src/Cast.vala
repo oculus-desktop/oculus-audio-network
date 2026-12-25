@@ -603,7 +603,13 @@ public class AudioNetwork.Cast : Object {
                 refresh_hints.begin ();
             }
 
-            return channel != null;
+            if (channel == null) {
+                // Gone by itself: stop() must not remove it again
+                poll_source = 0;
+                return Source.REMOVE;
+            }
+
+            return Source.CONTINUE;
         });
     }
 

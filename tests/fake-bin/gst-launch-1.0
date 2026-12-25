@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands in for GStreamer: MP3 frames of silence (192 kbit/s, 44.1 kHz), faster than they would play. For a screen it
+# sends on what comes through the desktop's file descriptor, then ends.
+echo "$@" >>"$TEST_DIR/gst.log"
+case "$*" in
+    *pipewiresrc*) exec cat <&3 ;;
+esac
+[ ! -f "$TEST_DIR/gst-fails" ] || exit 1
+frame="$TEST_DIR/frame.$$"
+{ printf '\377\373\260\000'; head -c 622 /dev/zero; } >"$frame"
+many="$TEST_DIR/frames.$$"
+i=0
+while [ $i -lt 20 ]; do cat "$frame"; i=$((i + 1)); done >"$many"
+i=0
+while [ $i -lt 17 ]; do cat "$many" || exit 0; i=$((i + 1)); done
+while sleep 0.1; do cat "$many" || exit 0; done

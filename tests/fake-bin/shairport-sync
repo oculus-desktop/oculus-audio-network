@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "$$ $*" >>"$TEST_DIR/shairport.log"
+exec sleep 60

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Notes what the service started, then runs the real program (on the private sound server)
+cp "$2" "$TEST_DIR/chain.$$.conf"
+echo "$$ $*" >>"$TEST_DIR/pipewire-chains.log"
+exec /usr/bin/pipewire "$@"

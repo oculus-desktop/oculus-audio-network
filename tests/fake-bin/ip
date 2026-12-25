@@ -1,0 +1,6 @@
+#!/bin/sh
+cat <<OUT
+2: eth0    inet 192.168.7.20/24 brd 192.168.7.255 scope global dynamic eth0\       valid_lft 100sec
+3: tailscale0    inet 100.101.102.103/32 scope global tailscale0\       valid_lft forever
+4: wlan0    inet 10.1.2.3/16 brd 10.1.255.255 scope global wlan0
+OUT

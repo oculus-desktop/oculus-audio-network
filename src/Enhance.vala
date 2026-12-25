@@ -490,6 +490,11 @@ public class AudioNetwork.Enhance : Object {
             var states = Chains.rule_states (rules, names, ports, network);
             bool first = rule_state.length != states.length;
             for (int i = 0; i < states.length; i++) {
+                // Never holds, and has no output to read
+                if (rules.get_element (i).get_node_type () != Json.NodeType.OBJECT) {
+                    continue;
+                }
+
                 var was = !first && rule_state[i];
                 var target = rules.get_object_element (i).get_string_member_with_default ("sink", "");
                 if (states[i] && !was) {

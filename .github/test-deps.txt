@@ -1,0 +1,5 @@
+# A private sound server for the tests; without these they are skipped
+pipewire
+pipewire-pulseaudio
+wireplumber
+openssl

@@ -35,6 +35,11 @@ public class AudioNetwork.Link : Object {
     /* Connected and not closed */
     public bool ready { get { return context != null && !failed && context.get_state () == PulseAudio.Context.State.READY; } }
 
+    /* The context has to go before the main loop it uses, or PulseAudio aborts the program */
+    ~Link () {
+        close ();
+    }
+
     /* @server: null for this computer's own, or "tcp:100.64.0.2:4713" */
     public async bool open (string? server) {
         var props = new PulseAudio.Proplist ();
@@ -59,7 +64,9 @@ public class AudioNetwork.Link : Object {
 
         waiting = open.callback;
         // A computer that is off or unreachable would otherwise keep us waiting for a long time
-        var timeout = Timeout.add_seconds (6, () => {
+        uint timeout = 0;
+        timeout = Timeout.add_seconds (6, () => {
+            timeout = 0;
             failed = true;
             if (waiting != null) {
                 var resume = (owned) waiting;
@@ -70,7 +77,10 @@ public class AudioNetwork.Link : Object {
             return Source.REMOVE;
         });
         yield;
-        Source.remove (timeout);
+        if (timeout != 0) {
+            Source.remove (timeout);
+        }
+
         return !failed;
     }
 
@@ -205,7 +215,8 @@ public class AudioNetwork.Link : Object {
         uint32 sink_index = uint32.MAX;
         SourceFunc resume_sink = hints_on_sink.callback;
         context.get_sink_info_by_name (sink_name, (c, info, eol) => {
-            if (eol > 0) {
+            // Below zero: there is no such output, and nothing more will be said
+            if (eol != 0) {
                 Idle.add ((owned) resume_sink);
                 return;
             }
