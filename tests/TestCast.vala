@@ -99,15 +99,15 @@ private async string discover (Cast cast, FakeCastDevice device) {
 }
 
 private async void devices_test () throws Error {
-    var link = yield Support.sound ();
+    var link = Support.link;
     var settings = new Settings ("com.oculusdesktop.audionetwork");
     settings.set_string ("cast-devices", """[{"name":"Saved","ip":"127.0.0.20"},{"name":"Broken","ip":"x"}]""");
     var cast = new Cast (Support.bus (), settings);
     int changes = 0;
     cast.changed.connect (() => changes++);
     cast.start_discovery ();
-    assert (cast.devices_json ().contains ("\"id\":\"cast-127-0-0-20\",\"name\":\"Saved\""));
-    assert (!cast.devices_json ().contains ("Broken"));
+    assert_true (cast.devices_json ().contains ("\"id\":\"cast-127-0-0-20\",\"name\":\"Saved\""));
+    assert_false (cast.devices_json ().contains ("Broken"));
 
     // Found on the network: IPv4 only, with the name it gives itself
     yield Support.fake ("AddService", new Variant ("(ss)", "v6", "::1 8009 1 fn=Six id=six"));
@@ -116,10 +116,12 @@ private async void devices_test () throws Error {
     yield Support.until (() => cast.devices_json ().contains ("cast-abc") && cast.devices_json ().contains ("cast-plain"),
                          "found");
     var list = Support.json (cast.devices_json ()).get_array ();
-    assert (list.get_length () == 3);
+    assert_true (list.get_length () == 3);
     var first = list.get_object_element (0);
-    assert (first.get_string_member ("name") == "Living Room" && first.get_string_member ("model") == "TV");
-    assert (first.get_string_member ("ip") == "127.0.0.22" && !first.get_boolean_member ("manual"));
+    assert_cmpstr (first.get_string_member ("name"), CompareOperator.EQ, "Living Room");
+    assert_cmpstr (first.get_string_member ("model"), CompareOperator.EQ, "TV");
+    assert_cmpstr (first.get_string_member ("ip"), CompareOperator.EQ, "127.0.0.22");
+    assert_false (first.get_boolean_member ("manual"));
     yield Support.fake ("RemoveService", new Variant ("(s)", "plain"));
     yield Support.until (() => !cast.devices_json ().contains ("cast-plain"), "gone");
     // A service that cannot be resolved adds nothing
@@ -135,20 +137,21 @@ private async void devices_test () throws Error {
 
     cast.add_manual ("  ", "127.0.0.30");
     cast.add_manual (string.nfill (80, 'n'), "127.0.0.31");
-    assert (cast.devices_json ().contains ("\"name\":\"127.0.0.30\""));
-    assert (cast.devices_json ().contains ("\"name\":\"%s\"".printf (string.nfill (60, 'n'))));
-    assert (settings.get_string ("cast-devices").contains ("127.0.0.31"));
+    assert_true (cast.devices_json ().contains ("\"name\":\"127.0.0.30\""));
+    assert_true (cast.devices_json ().contains ("\"name\":\"%s\"".printf (string.nfill (60, 'n'))));
+    assert_true (settings.get_string ("cast-devices").contains ("127.0.0.31"));
     cast.remove_manual ("cast-127-0-0-31");
     cast.remove_manual ("cast-abc");
-    assert (!settings.get_string ("cast-devices").contains ("127.0.0.31") && cast.devices_json ().contains ("cast-abc"));
-    assert (changes > 0);
+    assert_false (settings.get_string ("cast-devices").contains ("127.0.0.31"));
+    assert_true (cast.devices_json ().contains ("cast-abc"));
+    assert_cmpint (changes, CompareOperator.GT, 0);
 
     // How long to wait before a song changes is kept for each device, within two seconds
-    assert (cast.timing_for ("cast-abc") == 0.0);
+    assert_cmpfloat (cast.timing_for ("cast-abc"), CompareOperator.EQ, 0.0);
     cast.set_timing ("cast-abc", 9);
-    assert (cast.timing_for ("cast-abc") == 2.0);
+    assert_cmpfloat (cast.timing_for ("cast-abc"), CompareOperator.EQ, 2.0);
     cast.set_timing ("cast-abc", -1);
-    assert (cast.timing_for ("cast-abc") == 0.0);
+    assert_cmpfloat (cast.timing_for ("cast-abc"), CompareOperator.EQ, 0.0);
     try {
         cast.set_timing ("cast-none", 1);
         assert_not_reached ();
@@ -156,11 +159,11 @@ private async void devices_test () throws Error {
     }
 
     settings.set_string ("cast-track-timing", "nonsense");
-    assert (cast.timing_for ("cast-abc") == 0.0);
+    assert_cmpfloat (cast.timing_for ("cast-abc"), CompareOperator.EQ, 0.0);
     cast.set_timing ("cast-abc", 1);
-    assert (cast.timing_for ("cast-abc") == 1.0);
+    assert_cmpfloat (cast.timing_for ("cast-abc"), CompareOperator.EQ, 1.0);
     cast.set_show_now_playing (false);
-    assert (!settings.get_boolean ("cast-show-now-playing"));
+    assert_false (settings.get_boolean ("cast-show-now-playing"));
     cast.set_show_now_playing (true);
 
     foreach (var attempt in new string[] { "cast-none audio", "cast-abc smell", "cast-abc audio" }) {
@@ -169,9 +172,9 @@ private async void devices_test () throws Error {
             yield cast.start (words[0], words[1]);
             assert_not_reached ();
         } catch (DBusError.INVALID_ARGS e) {
-            assert (words[0] == "cast-none" || words[1] == "smell");
+            assert_true (words[0] == "cast-none" || words[1] == "smell");
         } catch (IOError.NOT_CONNECTED e) {
-            assert (attempt == "cast-abc audio");
+            assert_cmpstr (attempt, CompareOperator.EQ, "cast-abc audio");
         }
     }
 
@@ -181,16 +184,17 @@ private async void devices_test () throws Error {
         yield cast.start ("cast-127-0-0-20", "audio");
         assert_not_reached ();
     } catch (IOError.HOST_UNREACHABLE e) {
-        assert (e.message == "Could not reach Saved");
+        assert_cmpstr (e.message, CompareOperator.EQ, "Could not reach Saved");
     }
 
-    assert (field (cast, "error") == "Could not reach Saved" && field (cast, "state") == "");
+    assert_cmpstr (field (cast, "error"), CompareOperator.EQ, "Could not reach Saved");
+    assert_cmpstr (field (cast, "state"), CompareOperator.EQ, "");
     yield Support.until_sink (link, "oculus-cast.Saved", false);
     yield Support.until_default (link, "hw");
 }
 
 private async void audio_test () throws Error {
-    var link = yield Support.sound ();
+    var link = Support.link;
     var cast = yield make_cast (link);
     var device = new FakeCastDevice ();
     cast.start_discovery ();
@@ -206,33 +210,43 @@ private async void audio_test () throws Error {
     yield Support.player ("tunes", "Playing", "Song one", "Ann", "Record", png_url);
 
     yield cast.start (id, "audio");
-    assert (field (cast, "state") == "casting" && field (cast, "mode") == "audio");
-    assert (field (cast, "device") == id && field (cast, "name") == "Living Room");
-    assert (state (cast).get_boolean_member ("tracking"));
-    assert (track_title (cast) == "Song one");
+    assert_cmpstr (field (cast, "state"), CompareOperator.EQ, "casting");
+    assert_cmpstr (field (cast, "mode"), CompareOperator.EQ, "audio");
+    assert_cmpstr (field (cast, "device"), CompareOperator.EQ, id);
+    assert_cmpstr (field (cast, "name"), CompareOperator.EQ, "Living Room");
+    assert_true (state (cast).get_boolean_member ("tracking"));
+    assert_cmpstr (track_title (cast), CompareOperator.EQ, "Song one");
     yield Support.until_default (link, "oculus-cast.Living-Room");
 
     yield device.saw ("QUEUE_LOAD");
-    assert (device.count ("LAUNCH") == 1 && device.count ("CONNECT") == 2);
+    assert_cmpint (device.count ("LAUNCH"), CompareOperator.EQ, 1);
+    assert_cmpint (device.count ("CONNECT"), CompareOperator.EQ, 2);
     var media = queued (device, "QUEUE_LOAD");
     var url = media.get_string_member ("contentId");
-    assert (url.has_prefix ("http://127.0.0.1:") && url.has_suffix ("/seg/1.mp3"));
-    assert (title_of (media) == "Song one" && media.get_string_member ("streamType") == "BUFFERED");
+    assert_true (url.has_prefix ("http://127.0.0.1:"));
+    assert_true (url.has_suffix ("/seg/1.mp3"));
+    assert_cmpstr (title_of (media), CompareOperator.EQ, "Song one");
+    assert_cmpstr (media.get_string_member ("streamType"), CompareOperator.EQ, "BUFFERED");
     var web = url.replace ("/seg/1.mp3", "");
-    assert (art_of (media) == web + "/art/1");
-    assert (Support.read ("gst.log").contains ("device=oculus-cast.Living-Room.monitor"));
+    assert_cmpstr (art_of (media), CompareOperator.EQ, web + "/art/1");
+    assert_true (Support.read ("gst.log").contains ("device=oculus-cast.Living-Room.monitor"));
 
     // The device, and only it, can fetch the sound and the cover
     var got = yield fetch (url, 2000);
-    assert (got.status == 200 && got.type == "audio/mpeg");
-    assert (got.body[0] == 0xff && got.body[1] == 0xfb && got.body[626] == 0xff);
+    assert_true (got.status == 200);
+    assert_cmpstr (got.type, CompareOperator.EQ, "audio/mpeg");
+    assert_cmpint (got.body[0], CompareOperator.EQ, 0xff);
+    assert_cmpint (got.body[1], CompareOperator.EQ, 0xfb);
+    assert_cmpint (got.body[626], CompareOperator.EQ, 0xff);
     got = yield fetch (web + "/art/1");
-    assert (got.status == 200 && got.type == "image/png" && got.body.length == 16);
-    assert ((yield fetch (web + "/seg/99.mp3")).status == 404);
-    assert ((yield fetch (web + "/seg/x.mp3")).status == 404);
-    assert ((yield fetch (web + "/art/99")).status == 404);
-    assert ((yield fetch (url, 0, "127.0.0.5")).status == 403);
-    assert ((yield fetch (web + "/art/1", 0, "127.0.0.5")).status == 403);
+    assert_true (got.status == 200);
+    assert_cmpstr (got.type, CompareOperator.EQ, "image/png");
+    assert_cmpint (got.body.length, CompareOperator.EQ, 16);
+    assert_true ((yield fetch (web + "/seg/99.mp3")).status == 404);
+    assert_true ((yield fetch (web + "/seg/x.mp3")).status == 404);
+    assert_true ((yield fetch (web + "/art/99")).status == 404);
+    assert_true ((yield fetch (url, 0, "127.0.0.5")).status == 403);
+    assert_true ((yield fetch (web + "/art/1", 0, "127.0.0.5")).status == 403);
 
     // It asks now and then, and is answered when it pings
     device.send (CastProtocol.HEARTBEAT, "{\"type\":\"PING\"}");
@@ -245,34 +259,38 @@ private async void audio_test () throws Error {
     // A new song is its own piece, added to the queue, and shown once the device gets there
     yield Support.player ("tunes", "Playing", "Song two", "Ann", "Record", "https://example.invalid/two.jpg");
     yield device.saw ("QUEUE_INSERT", 1, 20);
-    assert (device.last ("QUEUE_INSERT").get_int_member ("mediaSessionId") == 7);
+    assert_true (device.last ("QUEUE_INSERT").get_int_member ("mediaSessionId") == 7);
     media = queued (device, "QUEUE_INSERT");
-    assert (title_of (media) == "Song two" && media.get_string_member ("contentId") == web + "/seg/2.mp3");
-    assert (art_of (media) == "https://example.invalid/two.jpg");
-    assert (track_title (cast) == "Song one");
+    assert_cmpstr (title_of (media), CompareOperator.EQ, "Song two");
+    assert_cmpstr (media.get_string_member ("contentId"), CompareOperator.EQ, web + "/seg/2.mp3");
+    assert_cmpstr (art_of (media), CompareOperator.EQ, "https://example.invalid/two.jpg");
+    assert_cmpstr (track_title (cast), CompareOperator.EQ, "Song one");
     device.send (CastProtocol.MEDIA, """{"type":"QUEUE_CHANGE","changeType":"INSERT","itemIds":[2]}""");
     device.status ("PLAYING", 2, 0);
     yield Support.until (() => track_title (cast) == "Song two", "shows the second song");
 
     // The first piece now ends where the second starts
     got = yield fetch (url);
-    assert (got.status == 200 && got.body.length >= 8 * Stream.BYTES_PER_SECOND && got.body.length % 626 == 0);
+    assert_true (got.status == 200);
+    assert_true (got.body.length >= 8 * Stream.BYTES_PER_SECOND);
+    assert_cmpint (got.body.length % 626, CompareOperator.EQ, 0);
 
     // A cover that is not a picture is not handed out
     cast.set_timing (id, 0.5);
     yield Support.player ("tunes", "Playing", "Song three", "", "", File.new_for_path (text_file).get_uri ());
     yield device.saw ("QUEUE_INSERT", 2, 20);
     media = queued (device, "QUEUE_INSERT");
-    assert (title_of (media) == "Song three" && art_of (media) == web + "/art/3");
-    assert ((yield fetch (web + "/art/3")).status == 404);
-    assert ((yield fetch (web + "/art/2")).status == 404);
+    assert_cmpstr (title_of (media), CompareOperator.EQ, "Song three");
+    assert_cmpstr (art_of (media), CompareOperator.EQ, web + "/art/3");
+    assert_true ((yield fetch (web + "/art/3")).status == 404);
+    assert_true ((yield fetch (web + "/art/2")).status == 404);
 
     // The queue ran out on the last piece
     device.send (CastProtocol.MEDIA, """{"type":"QUEUE_CHANGE","changeType":"INSERT","itemIds":[3]}""");
     device.status ("IDLE", 3, 0, "FINISHED");
     yield until_idle (cast, "Living Room stopped playing");
     yield device.saw ("STOP");
-    assert (device.last ("STOP").get_string_member ("sessionId") == "session-1");
+    assert_cmpstr (device.last ("STOP").get_string_member ("sessionId"), CompareOperator.EQ, "session-1");
     yield Support.until_default (link, "hw");
     yield Support.until_sink (link, "oculus-cast.Living-Room", false);
 
@@ -280,8 +298,9 @@ private async void audio_test () throws Error {
     cast.set_show_now_playing (false);
     yield cast.start (id, "audio");
     yield device.saw ("QUEUE_LOAD", 2);
-    assert (title_of (queued (device, "QUEUE_LOAD")) == "Sound from this computer");
-    assert (!state (cast).get_boolean_member ("tracking") && !state (cast).has_member ("track"));
+    assert_cmpstr (title_of (queued (device, "QUEUE_LOAD")), CompareOperator.EQ, "Sound from this computer");
+    assert_false (state (cast).get_boolean_member ("tracking"));
+    assert_false (state (cast).has_member ("track"));
     device.status ("IDLE", 1, 0, "ERROR");
     yield until_idle (cast, "Living Room could not play the sound");
 
@@ -298,7 +317,8 @@ private async void audio_test () throws Error {
     var stops = device.count ("STOP");
     yield cast.stop ();
     yield device.saw ("STOP", stops + 1);
-    assert (field (cast, "state") == "" && field (cast, "error") == "");
+    assert_cmpstr (field (cast, "state"), CompareOperator.EQ, "");
+    assert_cmpstr (field (cast, "error"), CompareOperator.EQ, "");
     yield cast.start (id, "audio");
     device.hang_up ();
     yield until_idle (cast, "");
@@ -321,13 +341,14 @@ private async void audio_test () throws Error {
     device.status ("BUFFERING", 1, 0);
     yield device.saw ("QUEUE_LOAD", loads + 1, 30);
     media = queued (device, "QUEUE_LOAD");
-    assert (media.get_string_member ("streamType") == "LIVE" && title_of (media) == "Song three");
+    assert_cmpstr (media.get_string_member ("streamType"), CompareOperator.EQ, "LIVE");
+    assert_cmpstr (title_of (media), CompareOperator.EQ, "Song three");
     yield cast.stop ();
     device.stop ();
 }
 
 private async void screen_test () throws Error {
-    var link = yield Support.sound ();
+    var link = Support.link;
     var cast = yield make_cast (link);
     var device = new FakeCastDevice ();
     cast.start_discovery ();
@@ -346,30 +367,35 @@ private async void screen_test () throws Error {
             }
         }
 
-        assert (field (cast, "error") == expected && field (cast, "state") == "");
+        assert_cmpstr (field (cast, "error"), CompareOperator.EQ, expected);
+        assert_cmpstr (field (cast, "state"), CompareOperator.EQ, "");
         yield Support.until_default (link, "hw");
     }
 
     yield Support.fake ("SetPortal", new Variant ("(s)", "ok"));
     yield cast.start (id, "screen");
-    assert (field (cast, "mode") == "screen" && field (cast, "state") == "casting");
+    assert_cmpstr (field (cast, "mode"), CompareOperator.EQ, "screen");
+    assert_cmpstr (field (cast, "state"), CompareOperator.EQ, "casting");
     yield device.saw ("LOAD");
     var media = device.last ("LOAD").get_object_member ("media");
     var url = media.get_string_member ("contentId");
-    assert (url.has_suffix ("/cast.webm") && media.get_string_member ("contentType") == "video/webm");
+    assert_true (url.has_suffix ("/cast.webm"));
+    assert_cmpstr (media.get_string_member ("contentType"), CompareOperator.EQ, "video/webm");
     var calls = yield Support.fake ("PortalCalls");
-    assert (calls.get_child_value (0).get_string () == "CreateSession SelectSources Start OpenPipeWireRemote ");
+    assert_cmpstr (calls.get_child_value (0).get_string (), CompareOperator.EQ, "CreateSession SelectSources Start OpenPipeWireRemote ");
 
-    assert ((yield fetch (url, 0, "127.0.0.5")).status == 403);
+    assert_true ((yield fetch (url, 0, "127.0.0.5")).status == 403);
     // What the desktop gives for the screen reaches the device; when it ends, so does the cast
     var got = yield fetch (url);
     var body = got.body;
     body += 0;
-    assert (got.status == 200 && got.type == "video/webm" && (string) body == "picture of the screen");
-    assert (Support.read ("gst.log").contains ("path=42"));
+    assert_true (got.status == 200);
+    assert_cmpstr (got.type, CompareOperator.EQ, "video/webm");
+    assert_cmpstr ((string) body, CompareOperator.EQ, "picture of the screen");
+    assert_true (Support.read ("gst.log").contains ("path=42"));
     yield until_idle (cast, "");
     calls = yield Support.fake ("PortalCalls");
-    assert (calls.get_child_value (0).get_string ().has_suffix ("Close "));
+    assert_true (calls.get_child_value (0).get_string ().has_suffix ("Close "));
 
     // A device that never starts the player
     device.launches = false;
@@ -377,7 +403,7 @@ private async void screen_test () throws Error {
         yield cast.start (id, "audio");
         assert_not_reached ();
     } catch (IOError.TIMED_OUT e) {
-        assert (e.message == "Living Room did not start the player");
+        assert_cmpstr (e.message, CompareOperator.EQ, "Living Room did not start the player");
     }
 
     yield Support.until_default (link, "hw");
@@ -385,7 +411,8 @@ private async void screen_test () throws Error {
 }
 
 public void add_cast_tests () {
-    Test.add_func ("/cast/devices", () => Support.run ((done) => {
+    unowned TestSuite cast_suite = Support.suite ("cast");
+    Support.add (cast_suite, "devices", (done) => {
         devices_test.begin ((obj, res) => {
             try {
                 devices_test.end (res);
@@ -395,8 +422,8 @@ public void add_cast_tests () {
 
             done ();
         });
-    }));
-    Test.add_func ("/cast/audio", () => Support.run ((done) => {
+    });
+    Support.add (cast_suite, "audio", (done) => {
         audio_test.begin ((obj, res) => {
             try {
                 audio_test.end (res);
@@ -406,8 +433,9 @@ public void add_cast_tests () {
 
             done ();
         });
-    }));
-    Test.add_func ("/screen/cast", () => Support.run ((done) => {
+    });
+    unowned TestSuite screen_suite = Support.suite ("screen");
+    Support.add (screen_suite, "cast", (done) => {
         screen_test.begin ((obj, res) => {
             try {
                 screen_test.end (res);
@@ -417,5 +445,5 @@ public void add_cast_tests () {
 
             done ();
         });
-    }));
+    });
 }

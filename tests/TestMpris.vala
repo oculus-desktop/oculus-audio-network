@@ -34,16 +34,18 @@ private async void mpris_test () {
     yield mpris.watch ();
     yield now (mpris, "First");
     var track = mpris.playing_now ();
-    assert (track.artist == "Ann, Bob" && track.album == "Album" && track.id == "/track");
-    assert (track.art_url == "https://example.invalid/a.png");
+    assert_cmpstr (track.artist, CompareOperator.EQ, "Ann, Bob");
+    assert_cmpstr (track.album, CompareOperator.EQ, "Album");
+    assert_cmpstr (track.id, CompareOperator.EQ, "/track");
+    assert_cmpstr (track.art_url, CompareOperator.EQ, "https://example.invalid/a.png");
     mpris.refresh ();
-    assert (mpris.current.title == "First");
+    assert_cmpstr (mpris.current.title, CompareOperator.EQ, "First");
 
     // A player that comes later and starts later wins while nothing says otherwise
     yield Support.add_player ("beta", "Beta", "beta");
     yield Support.player ("beta", "Playing", "Second", "=Solo");
     yield now (mpris, "Second");
-    assert (mpris.playing_now ().artist == "Solo");
+    assert_cmpstr (mpris.playing_now ().artist, CompareOperator.EQ, "Solo");
     yield Support.until (() => changes.length >= 2 && changes[changes.length - 1] == "Second", "told of the new song");
 
     // What plays to the cast output decides: by name, by program, by the desktop's id
@@ -67,7 +69,7 @@ private async void mpris_test () {
     yield Support.player ("alpha", "Paused", "First");
     yield now (mpris, "");
     yield Support.sleep (300);
-    assert (mpris.current.title == "First");
+    assert_cmpstr (mpris.current.title, CompareOperator.EQ, "First");
 
     // Not following: the song is noted but not told
     mpris.following = false;
@@ -75,7 +77,7 @@ private async void mpris_test () {
     yield Support.player ("alpha", "Playing", "Third");
     yield now (mpris, "Third");
     yield Support.until (() => mpris.current.title == "Third", "noted");
-    assert (changes.length == told);
+    assert_cmpint (changes.length, CompareOperator.EQ, told);
 
     yield Support.fake ("RemovePlayer", new Variant ("(s)", "alpha"));
     yield now (mpris, "");

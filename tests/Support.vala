@@ -75,21 +75,20 @@ namespace Support {
                 break;
             }
 
-            assert (i < 50);
+            assert_cmpint (i, CompareOperator.LT, 50);
             link.close ();
             yield sleep (100);
         }
 
         if (!(yield has_sink (link, "hw"))) {
-            assert ((yield link.load_module ("module-null-sink",
-                                             "sink_name=hw sink_properties=device.description=\"Speakers\""))
-                    != uint32.MAX);
-            assert ((yield link.load_module ("module-null-sink", "sink_name=hw2")) != uint32.MAX);
+            assert_true ((yield link.load_module ("module-null-sink",
+                                             "sink_name=hw sink_properties=device.description=\"Speakers\"")) != uint32.MAX);
+            assert_true ((yield link.load_module ("module-null-sink", "sink_name=hw2")) != uint32.MAX);
         }
 
         // The session manager may still be coming up
         for (int i = 0; (yield link.default_sink ()) != "hw"; i++) {
-            assert (i < 200);
+            assert_cmpint (i, CompareOperator.LT, 200);
             yield link.set_default_sink ("hw");
             yield sleep (100);
         }
@@ -163,5 +162,57 @@ namespace Support {
         if (!finished) {
             loop.run ();
         }
+    }
+
+    /* A test case with a GLib fixture: a connection to the sound server, opened before and closed after */
+    public Link link;
+
+    private class SoundCase {
+        private Test body;
+
+        public SoundCase (owned Test body) {
+            this.body = (owned) body;
+        }
+
+        public void set_up (void* fixture) {
+            run ((done) => {
+                sound.begin ((obj, res) => {
+                    link = sound.end (res);
+                    done ();
+                });
+            });
+        }
+
+        public void run_body (void* fixture) {
+            run ((done) => body ((owned) done));
+        }
+
+        public void tear_down (void* fixture) {
+            // GLib also calls this when it frees a case, one that never ran included
+            if (link != null) {
+                link.close ();
+                link = null;
+            }
+        }
+    }
+
+    // The suites keep only pointers to the cases' methods
+    private GenericArray<SoundCase> cases;
+
+    public void add (TestSuite suite, string name, owned Test body) {
+        if (cases == null) {
+            cases = new GenericArray<SoundCase> ();
+        }
+
+        var sound_case = new SoundCase ((owned) body);
+        cases.add (sound_case);
+        suite.add (new TestCase (name, sound_case.set_up, sound_case.run_body, sound_case.tear_down));
+    }
+
+    public unowned TestSuite suite (string name) {
+        var created = new TestSuite (name);
+        unowned TestSuite added = created;
+        TestSuite.get_root ().add_suite ((owned) created);
+        return added;
     }
 }

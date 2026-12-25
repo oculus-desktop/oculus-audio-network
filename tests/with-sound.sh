@@ -1,7 +1,7 @@
 #!/bin/sh
-# usage: with-sound.sh <fake services> <test program> [args]
-# Runs the test with its own home, runtime folder, D-Bus (standing in for the session and the system bus) and sound
-# server, so nothing of this computer's is touched. Skipped (77) where the sound server is not installed.
+# usage: with-sound.sh <test program> [args]
+# Runs the test with its own home, runtime folder, sound server and the D-Bus that server uses (the test makes a bus
+# of its own), so nothing of this computer's is touched. Skipped (77) where the sound server is not installed.
 if [ "$1" != --inside ]; then
     for program in pipewire pipewire-pulse wireplumber dbus-run-session openssl; do
         command -v "$program" >/dev/null || { echo "skipped: no $program"; exit 77; }
@@ -37,16 +37,17 @@ CONF
 fi
 
 shift
-fakes=$1
-shift
-export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 pipewire >"$TEST_DIR/pipewire.log" 2>&1 &
 pids=$!
+# The others give up if they find no socket yet
+tries=0
+while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $tries -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+done
 wireplumber >"$TEST_DIR/wireplumber.log" 2>&1 &
 pids="$pids $!"
 pipewire-pulse >"$TEST_DIR/pipewire-pulse.log" 2>&1 &
-pids="$pids $!"
-"$fakes" &
 pids="$pids $!"
 
 tries=0

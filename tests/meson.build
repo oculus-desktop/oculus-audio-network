@@ -16,11 +16,12 @@ test_schemas = custom_target('test-schemas',
 with_sound = find_program('with-sound.sh')
 foreach name : ['link', 'service', 'enhance', 'mpris', 'cast', 'screen', 'daemon']
     test(name, with_sound,
-        args: [fakes, test_services, '-p', '/' + name],
+        args: [test_services, '-p', '/' + name],
         env: ['GSETTINGS_SCHEMA_DIR=' + meson.current_build_dir(),
               'FAKE_BIN=' + meson.current_source_dir() / 'fake-bin',
+              'FAKES=' + fakes.full_path(),
               'DAEMON=' + daemon.full_path()],
-        depends: [test_schemas, daemon],
+        depends: [test_schemas, daemon, fakes],
         # They listen on the same loopback port
         is_parallel: false,
         timeout: 90)

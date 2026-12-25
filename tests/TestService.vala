@@ -47,7 +47,7 @@ private void refused_as (Error e, string message) {
 }
 
 private async void service_test () throws Error {
-    var link = yield Support.sound ();
+    var link = Support.link;
     var settings = new Settings ("com.oculusdesktop.audionetwork");
     var service = new Service (Support.bus ());
 
@@ -63,42 +63,55 @@ private async void service_test () throws Error {
         }
     });
 
-    assert (service.api_version == 1 && !service.sharing && !service.active && service.status == "off");
-    assert (service.tunnels == "[]" && service.cast_devices == "[]" && service.cast_show_now_playing);
+    assert_true (service.api_version == 1);
+    assert_false (service.sharing);
+    assert_false (service.active);
+    assert_cmpstr (service.status, CompareOperator.EQ, "off");
+    assert_cmpstr (service.tunnels, CompareOperator.EQ, "[]");
+    assert_cmpstr (service.cast_devices, CompareOperator.EQ, "[]");
+    assert_true (service.cast_show_now_playing);
 
     // Saved from before: one that can be connected again, one for a device that is not ours any more
     settings.set_string ("connections", """[{"id":"old","peer":"127.0.0.3","kind":"source","remote":"hw.monitor",
         "latency":"low"},{"id":"gone","peer":"127.0.0.77","kind":"sink","remote":"hw"}]""");
     // The other computer's door
-    assert ((yield link.load_module ("module-native-protocol-tcp",
+    assert_true ((yield link.load_module ("module-native-protocol-tcp",
                                      "listen=%s port=4713 auth-anonymous=1".printf (OTHER))) != uint32.MAX);
     yield Support.fake ("SetTailscale", new Variant ("(sss)", "Running", ME, peers (true)));
     yield service.start ();
-    assert (service.status == "off" && !service.active);
-    assert (service.tunnels.contains ("oculus-net.laptop.hw-monitor"));
-    assert (!service.tunnels.contains ("127.0.0.77"));
+    assert_cmpstr (service.status, CompareOperator.EQ, "off");
+    assert_false (service.active);
+    assert_true (service.tunnels.contains ("oculus-net.laptop.hw-monitor"));
+    assert_false (service.tunnels.contains ("127.0.0.77"));
 
     // Sharing: only the user's own online devices get in
     yield service.enable_sharing (true);
-    assert (settings.get_boolean ("share-enabled") && service.sharing && service.active && service.status == "");
-    assert (yield reachable (ME, OTHER));
-    assert (!(yield reachable (ME, "127.0.0.9")));
+    assert_true (settings.get_boolean ("share-enabled"));
+    assert_true (service.sharing);
+    assert_true (service.active);
+    assert_cmpstr (service.status, CompareOperator.EQ, "");
+    assert_true (yield reachable (ME, OTHER));
+    assert_false (yield reachable (ME, "127.0.0.9"));
     yield Support.until (() => properties["Active"] != null && properties["Active"].get_boolean (), "announced");
-    assert (properties["Sharing"].get_boolean () && properties["Status"].get_string () == "");
+    assert_true (properties["Sharing"].get_boolean ());
+    assert_cmpstr (properties["Status"].get_string (), CompareOperator.EQ, "");
     yield service.enable_sharing (true);
 
     // Tailscale going down or the device going offline ends it at once
     yield Support.fake ("SetTailscale", new Variant ("(sss)", "Stopped", ME, peers (true)));
     yield Support.until (() => service.status == "no-tailscale", "Tailscale down");
-    assert (!service.active && !(yield reachable (ME, OTHER)));
+    assert_false (service.active);
+    assert_false (yield reachable (ME, OTHER));
     yield Support.fake ("SetTailscale", new Variant ("(sss)", "Running", ME, peers (false)));
     yield Support.until (() => service.status == "no-devices", "no devices");
-    assert (!service.active);
+    assert_false (service.active);
     yield Support.fake ("SetTailscale", new Variant ("(sss)", "Running", ME, peers (true)));
     yield Support.until (() => service.active, "back");
 
     yield service.enable_sharing (false);
-    assert (service.status == "off" && !service.active && !(yield reachable (ME, OTHER)));
+    assert_cmpstr (service.status, CompareOperator.EQ, "off");
+    assert_false (service.active);
+    assert_false (yield reachable (ME, OTHER));
 
     // Something else has the port: it says so
     var squatter = new SocketService ();
@@ -107,7 +120,8 @@ private async void service_test () throws Error {
     Test.expect_message ("oculus-audio-network", LogLevelFlags.LEVEL_WARNING, "*Sharing audio on *");
     yield service.enable_sharing (true);
     Test.assert_expected_messages ();
-    assert (service.status == "failed" && !service.active);
+    assert_cmpstr (service.status, CompareOperator.EQ, "failed");
+    assert_false (service.active);
     squatter.stop ();
     squatter.close ();
     yield service.enable_sharing (false);
@@ -124,7 +138,7 @@ private async void service_test () throws Error {
         }
     }
 
-    assert (found);
+    assert_true (found);
     try {
         yield service.list_remote ("127.0.0.9");
         assert_not_reached ();
@@ -140,12 +154,12 @@ private async void service_test () throws Error {
 
     // Bringing a device in, and keeping it for next time
     var id = yield service.connect_device (OTHER, "sink", "hw", "balanced", true);
-    assert (id == "oculus-net.laptop.hw");
-    assert ((yield service.connect_device (OTHER, "sink", "hw", "balanced", true)) == id);
+    assert_cmpstr (id, CompareOperator.EQ, "oculus-net.laptop.hw");
+    assert_true ((yield service.connect_device (OTHER, "sink", "hw", "balanced", true)) == id);
     yield Support.until_sink (link, id, true);
     var tunnels = Support.json (service.tunnels);
-    assert (tunnels.get_array ().get_length () == 2);
-    assert (settings.get_string ("connections").contains ("\"id\":\"oculus-net.laptop.hw\""));
+    assert_true (tunnels.get_array ().get_length () == 2);
+    assert_true (settings.get_string ("connections").contains ("\"id\":\"oculus-net.laptop.hw\""));
     try {
         yield service.connect_device ("127.0.0.9", "sink", "hw", "low", false);
         assert_not_reached ();
@@ -170,7 +184,7 @@ private async void service_test () throws Error {
     uint index = uint.MAX;
     var tries = 0;
     for (; index == uint.MAX; tries++) {
-        assert (tries < 100);
+        assert_cmpint (tries, CompareOperator.LT, 100);
         yield Support.sleep (50);
         var listed = Support.json (yield service.list_apps ());
         foreach (var element in listed.get_array ().get_elements ()) {
@@ -183,13 +197,13 @@ private async void service_test () throws Error {
 
     yield service.move_app (index, id);
     for (tries = 0; (yield link.hints_on_sink (id)).length == 0; tries++) {
-        assert (tries < 100);
+        assert_cmpint (tries, CompareOperator.LT, 100);
         yield Support.sleep (50);
     }
 
     yield service.move_app_back (index);
     for (tries = 0; (yield link.hints_on_sink (id)).length != 0; tries++) {
-        assert (tries < 100);
+        assert_cmpint (tries, CompareOperator.LT, 100);
         yield Support.sleep (50);
     }
 
@@ -221,8 +235,8 @@ private async void service_test () throws Error {
 
     yield service.disconnect_device (id);
     yield Support.until_sink (link, id, false);
-    assert (!service.tunnels.contains ("\"oculus-net.laptop.hw\""));
-    assert (!settings.get_string ("connections").contains ("\"oculus-net.laptop.hw\""));
+    assert_false (service.tunnels.contains ("\"oculus-net.laptop.hw\""));
+    assert_false (settings.get_string ("connections").contains ("\"oculus-net.laptop.hw\""));
 
     // Devices on the local network, added by hand
     try {
@@ -240,42 +254,47 @@ private async void service_test () throws Error {
     yield service.add_lan_device ("Old name", "127.0.0.6");
     yield service.add_lan_device ("Kitchen PC", "127.0.0.6");
     yield service.add_lan_device ("", "127.0.0.7");
-    assert (service.lan_devices == """[{"name":"Kitchen-PC","ip":"127.0.0.6"},{"name":"127.0.0.7","ip":"127.0.0.7"}]""");
-    assert (!service.lan_enabled);
+    assert_cmpstr (service.lan_devices, CompareOperator.EQ, """[{"name":"Kitchen-PC","ip":"127.0.0.6"},{"name":"127.0.0.7","ip":"127.0.0.7"}]""");
+    assert_false (service.lan_enabled);
     yield service.set_lan (true, "127.0.0.8");
-    assert (service.lan_enabled && service.lan_address == "127.0.0.8");
-    assert (yield reachable ("127.0.0.8", "127.0.0.6"));
-    assert (!(yield reachable ("127.0.0.8", OTHER)));
+    assert_true (service.lan_enabled);
+    assert_cmpstr (service.lan_address, CompareOperator.EQ, "127.0.0.8");
+    assert_true (yield reachable ("127.0.0.8", "127.0.0.6"));
+    assert_false (yield reachable ("127.0.0.8", OTHER));
     yield service.remove_lan_device ("127.0.0.6");
-    assert (!service.lan_devices.contains ("127.0.0.6"));
-    assert (!(yield reachable ("127.0.0.8", "127.0.0.6")));
+    assert_false (service.lan_devices.contains ("127.0.0.6"));
+    assert_false (yield reachable ("127.0.0.8", "127.0.0.6"));
     yield service.set_lan (false, "");
-    assert (!service.lan_enabled && service.lan_address == "127.0.0.8");
-    assert (!(yield reachable ("127.0.0.8", "127.0.0.7")));
+    assert_false (service.lan_enabled);
+    assert_cmpstr (service.lan_address, CompareOperator.EQ, "127.0.0.8");
+    assert_false (yield reachable ("127.0.0.8", "127.0.0.7"));
     settings.set_string ("lan-devices", "nonsense");
     yield service.remove_lan_device ("127.0.0.7");
-    assert (service.lan_devices == "[]");
+    assert_cmpstr (service.lan_devices, CompareOperator.EQ, "[]");
 
-    assert ((yield service.list_addresses ()) == """["192.168.7.20","10.1.2.3"]""");
+    assert_cmpstr ((yield service.list_addresses ()), CompareOperator.EQ, """["192.168.7.20","10.1.2.3"]""");
 
     // AirPlay: a receiver runs only while receiving is on
-    assert (service.airplay_receiver_available && !service.airplay_send && !service.airplay_receive);
+    assert_true (service.airplay_receiver_available);
+    assert_false (service.airplay_send);
+    assert_false (service.airplay_receive);
     Test.expect_message ("oculus-audio-network", LogLevelFlags.LEVEL_WARNING, "*AirPlay speakers");
     yield service.set_airplay (true, true);
     Test.assert_expected_messages ();
-    assert (service.airplay_send && service.airplay_receive);
+    assert_true (service.airplay_send);
+    assert_true (service.airplay_receive);
     yield Support.until (() => Support.read ("shairport.log").contains ("-o pw"), "receiver started");
     var pid = int.parse (Support.read ("shairport.log").split (" ")[0]);
-    assert (Posix.kill (pid, 0) == 0);
+    assert_cmpint (Posix.kill (pid, 0), CompareOperator.EQ, 0);
     yield service.set_airplay (false, false);
     yield Support.until (() => Posix.kill (pid, 0) != 0, "receiver stopped");
 
     // Casting goes through here: by hand, then timing and titles
     assert_add_cast (service);
     service.set_cast_track_timing ("cast-127-0-0-1", 1.5);
-    assert (service.cast_devices.contains ("\"timing\":1.5"));
+    assert_true (service.cast_devices.contains ("\"timing\":1.5"));
     service.set_cast_show_now_playing (false);
-    assert (!service.cast_show_now_playing);
+    assert_false (service.cast_show_now_playing);
     try {
         yield service.start_cast ("cast-none", "audio");
         assert_not_reached ();
@@ -283,24 +302,24 @@ private async void service_test () throws Error {
         refused_as (e, "Not a device");
     }
     yield service.stop_cast ();
-    assert (service.cast_state.contains ("\"state\":\"\""));
+    assert_true (service.cast_state.contains ("\"state\":\"\""));
     service.remove_cast_device ("cast-127-0-0-1");
-    assert (service.cast_devices == "[]");
+    assert_cmpstr (service.cast_devices, CompareOperator.EQ, "[]");
 }
 
 private void assert_add_cast (Service service) throws Error {
     service.add_cast_device ("Bedroom", "127.0.0.1");
-    assert (service.cast_devices.contains ("\"id\":\"cast-127-0-0-1\",\"name\":\"Bedroom\""));
+    assert_true (service.cast_devices.contains ("\"id\":\"cast-127-0-0-1\",\"name\":\"Bedroom\""));
 }
 
 /* The built program: it takes its name, serves both interfaces and leaves cleanly */
 private async void daemon_test () throws Error {
-    var link = yield Support.sound ();
+    var link = Support.link;
     var daemon = new Subprocess (SubprocessFlags.NONE, Environment.get_variable ("DAEMON"));
     var bus = Support.bus ();
     var owned_name = false;
     for (int i = 0; !owned_name; i++) {
-        assert (i < 100);
+        assert_cmpint (i, CompareOperator.LT, 100);
         yield Support.sleep (50);
         var reply = yield bus.call ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                                     "NameHasOwner", new Variant ("(s)", "com.oculusdesktop.AudioNetwork1"), null,
@@ -312,25 +331,27 @@ private async void daemon_test () throws Error {
                                 "org.freedesktop.DBus.Properties", "Get",
                                 new Variant ("(ss)", "com.oculusdesktop.AudioNetwork1", "Status"), null,
                                 DBusCallFlags.NONE, 5000);
-    assert (reply.get_child_value (0).get_variant ().get_string () == "off");
+    assert_cmpstr (reply.get_child_value (0).get_variant ().get_string (), CompareOperator.EQ, "off");
     reply = yield bus.call ("com.oculusdesktop.AudioNetwork1", "/com/oculusdesktop/AudioEnhance1",
                             "com.oculusdesktop.AudioEnhance1", "ListOutputs", null, null, DBusCallFlags.NONE, 8000);
-    assert (reply.get_child_value (0).get_string ().contains ("\"name\":\"hw\""));
+    assert_true (reply.get_child_value (0).get_string ().contains ("\"name\":\"hw\""));
 
     // A second one cannot have the name and ends with a failure
     var second = new Subprocess (SubprocessFlags.STDERR_PIPE, Environment.get_variable ("DAEMON"));
     string? errors;
     yield second.communicate_utf8_async (null, null, null, out errors);
-    assert (second.get_exit_status () == 1 && errors.contains ("Could not get the name"));
+    assert_cmpint (second.get_exit_status (), CompareOperator.EQ, 1);
+    assert_true (errors.contains ("Could not get the name"));
 
     daemon.send_signal (Posix.Signal.TERM);
     yield daemon.wait_async ();
-    assert (daemon.get_if_exited () && daemon.get_exit_status () == 0);
-    link.close ();
+    assert_true (daemon.get_if_exited ());
+    assert_cmpint (daemon.get_exit_status (), CompareOperator.EQ, 0);
 }
 
 public void add_service_tests () {
-    Test.add_func ("/service/sharing", () => Support.run ((done) => {
+    unowned TestSuite service_suite = Support.suite ("service");
+    Support.add (service_suite, "sharing", (done) => {
         service_test.begin ((obj, res) => {
             try {
                 service_test.end (res);
@@ -340,8 +361,9 @@ public void add_service_tests () {
 
             done ();
         });
-    }));
-    Test.add_func ("/daemon/program", () => Support.run ((done) => {
+    });
+    unowned TestSuite daemon_suite = Support.suite ("daemon");
+    Support.add (daemon_suite, "program", (done) => {
         daemon_test.begin ((obj, res) => {
             try {
                 daemon_test.end (res);
@@ -351,5 +373,5 @@ public void add_service_tests () {
 
             done ();
         });
-    }));
+    });
 }
