@@ -1,0 +1,21 @@
+* Sat Dec 26 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-6
+- fix: forget Chromecasts that leave, reconnect after a sound server restart
+
+* Fri Dec 25 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-5
+- test: use GLib.Test assertions, fixtures and a GTestDBus bus; wait for PipeWire's socket
+- Test the services, casting and the players; fix four faults the tests found
+
+* Fri Dec 25 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-4
+- ci: release from a green main
+- ci: run tests with meson test on pushes and merges to main
+
+* Tue Dec 22 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-3
+- Show the playing song, artist and cover on a Chromecast screen
+
+* Thu Dec 17 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-2
+- Find Chromecasts (Avahi) and the network in use (NetworkManager) on the system bus, where they are
+
+* Thu Dec 17 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-1
+- Initial package: share audio with your own devices on the tailnet or chosen local devices, connect to theirs, send an app,
+  AirPlay, Chromecast, equalizer, night mode, microphone cleanup, combined outputs, automatic output rules
+
